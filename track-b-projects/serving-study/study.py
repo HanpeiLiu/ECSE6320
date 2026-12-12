@@ -16,12 +16,13 @@ DEFAULT_DEPLOYMENT = STUDY.parents[1] / ".llmservingsim"
 NS_PER_MS = 1_000_000
 
 
-def workload(config, sessions, seed, pattern):
+def workload(config, sessions, seed, width_ms, tool_profile):
     rng = random.Random(seed)
     offsets = list(range(sessions))
     rng.shuffle(offsets)
     phase_units = [rank + rng.random() for rank in offsets]
-    width = config[f"{pattern}_window_ms"] * NS_PER_MS
+    width = width_ms * NS_PER_MS
+    result = []
     for index, phase in enumerate(phase_units):
         def tokens(count):
             return [rng.randrange(1000, 60000) for _ in range(count)]
@@ -41,12 +42,18 @@ def workload(config, sessions, seed, pattern):
             })
             if not last:
                 prompt = prompt + response + tokens(rng.randint(*config["tool_output_tokens"]))
-        yield {
+        result.append({
             "session_id": f"session_{index}",
             "instance_slot": index % config["replicas"],
             "arrival_time_ns": NS_PER_MS + (int(phase * width / sessions) if sessions > 1 else 0),
             "sub_requests": requests,
-        }
+        })
+    if tool_profile == "equalized":
+        calls = [call for session in result for call in session["sub_requests"][:-1]]
+        delay, remainder = divmod(sum(call["tool_duration_ns"] for call in calls), len(calls))
+        for index, call in enumerate(calls):
+            call["tool_duration_ns"] = delay + (index < remainder)
+    return result
 
 
 def hardware(config, bandwidth):
@@ -102,14 +109,26 @@ def build_inputs(config, output, pilot):
         name = f"cxl{bandwidth}" if bandwidth else "hbm"
         path = inputs / f"{name}.json"
         path.write_text(json.dumps(hardware(config, bandwidth), indent=2) + "\n")
+    endpoints = [
+        ("cohort", config["cohort_window_ms"]),
+        ("staggered", config["staggered_window_ms"]),
+    ]
     for seed in seeds:
         for sessions in session_counts:
-            for pattern in ("cohort", "staggered"):
-                name = f"n{sessions}_s{seed}_{pattern}"
+            variants = [(pattern, width, "variable", architectures) for pattern, width in endpoints]
+            if not pilot and sessions == config["trace_sensitivity_sessions"]:
+                primary = (config["primary_cxl_gb_s"],)
+                variants += [(f"spread{width}", width, "variable", primary)
+                             for width in config["intermediate_window_ms"]]
+                variants += [(pattern, width, "equalized", primary)
+                             for pattern, width in endpoints]
+            for pattern, width, tool_profile, candidates in variants:
+                suffix = "_equalized" if tool_profile == "equalized" else ""
+                name = f"n{sessions}_s{seed}_{pattern}{suffix}"
                 path = inputs / f"{name}.jsonl"
                 path.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n"
-                                        for row in workload(config, sessions, seed, pattern)))
-                for bandwidth in architectures:
+                                        for row in workload(config, sessions, seed, width, tool_profile)))
+                for bandwidth in candidates:
                     if (bandwidth in config["sensitivity_cxl_gb_s"]
                             and sessions not in config["sensitivity_sessions"]):
                         continue
@@ -117,6 +136,7 @@ def build_inputs(config, output, pilot):
                     cases.append({
                         "id": f"{name}_{arch}", "sessions": sessions, "seed": seed, "pattern": pattern,
                         "architecture": arch, "cxl_gb_s": bandwidth, "workload": path.name,
+                        "startup_window_ms": width, "tool_profile": tool_profile,
                     })
     (output / "cases.json").write_text(json.dumps(cases, indent=2) + "\n")
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -128,6 +148,7 @@ def run_case(case, config, output, deployment, timeout):
     process_dir = output / "runs" / case["id"]
     process_dir.mkdir()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+               TRACKB_MEMORY_ISSUES=str(process_dir / "memory_issues.tsv"),
                TRACKB_MEMORY_EVENTS=str(process_dir / "memory.tsv"),
                TRACKB_KV_EVENTS=str(process_dir / "kv.csv"))
     libraries = [str(deployment / "native" / "lib64"), str(deployment / "native" / "lib")]
@@ -156,7 +177,7 @@ def run_case(case, config, output, deployment, timeout):
                 raise RuntimeError(f"{case['id']} timed out. See {log_path}")
     if status:
         raise RuntimeError(f"{case['id']} exited with {status}. See {log_path}")
-    for file in ("requests.csv", "kv.csv", "memory.tsv"):
+    for file in ("requests.csv", "kv.csv", "memory_issues.tsv", "memory.tsv"):
         if not (process_dir / file).stat().st_size:
             raise RuntimeError(f"{case['id']} produced an empty {file}")
     return case["id"]

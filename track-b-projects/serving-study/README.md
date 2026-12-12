@@ -18,18 +18,20 @@ bash track-b-projects/serving-study/setup.sh
     .llmservingsim/reproduced-results
 ```
 
-The run directory must be new. Add `--pilot` to run the eight-case smoke grid. The setup pins [upstream revision d6f3a69](https://github.com/casys-kaist/LLMServingSim/commit/d6f3a690a763fe5eaa01948f2b9bd72fa5db14e5) and its submodules. Its patches provide fixed session-to-replica placement, optional request and transfer instrumentation, and process-local memory configuration files. The C++ code continues to use ASTRA-Sim's analytical memory and network backend. The model uses pre-profiled operator tables. [Upstream quickstart](https://llmservingsim.ai/docs/getting-started/quickstart)
+The run directory must be new. Add `--pilot` to run the eight-case smoke grid. The full grid includes 96 runs. The setup pins [upstream revision d6f3a69](https://github.com/casys-kaist/LLMServingSim/commit/d6f3a690a763fe5eaa01948f2b9bd72fa5db14e5) and its submodules. Its patches provide fixed session-to-replica placement, optional memory issue and completion logs, and process-local memory configuration files. The C++ code uses ASTRA-Sim's analytical memory and network backend. The model uses pre-profiled operator tables. [Upstream quickstart](https://llmservingsim.ai/docs/getting-started/quickstart)
 
 ## Deliverables
 
 | Requirement | Location |
 |---|---|
 | Proposal and related work | [PROPOSAL.md](PROPOSAL.md), [REPORT.md](REPORT.md) |
-| Experimental design and hardware parameters | [config.json](config.json), [study.py](study.py), generated cluster JSONs in the raw archives |
-| Simulator modifications and deployment | [patches](patches), [setup.sh](setup.sh), [requirements.txt](requirements.txt) |
-| Baselines, metric definitions, and validation | [REPORT.md](REPORT.md), [analyze.py](analyze.py) |
-| Run metrics and plotting | [summary.csv](results/summary.csv), [queue timeline](results/queue_timeline.csv), [figures](results/figures), [plot.py](plot.py) |
+| Trace provenance, assumptions, and controlled concurrency | Seeded generator, 1–128 sessions, and workload parameters. [study.py](study.py) · [config.json](config.json) · [Method](REPORT.md#method) |
+| Memory replay, timing, and conservation | Reproducible ASTRA-Sim patches and validator matching independent issue and completion records. [patches](patches) · [analyze.py](analyze.py) · [Verification](REPORT.md#verification-and-limitations) |
+| Simple baseline and negative control | Staggered synthetic starts, all-HBM architecture control, and single-session phase invariant. [Method](REPORT.md#method) · [Verification](REPORT.md#verification-and-limitations) |
+| Metrics and plots | Per-tier traffic and read share, bandwidth utilization, outstanding transfers, locality, bursts, and p50/p95/p99. [summary.csv](results/summary.csv) · [figures](results/figures) |
+| Trace and bandwidth sensitivity | Startup windows, equal-mean tool-wait distributions, and CXL bandwidth. [Results](REPORT.md#results) · [trace sensitivity figure](results/figures/trace_sensitivity.png) |
+| Deployment and reproducibility | [setup.sh](setup.sh) · [requirements.txt](requirements.txt) · [plot.py](plot.py) |
 | Complete request, device-event, and batch logs | [HBM](results/raw_hbm.zip), [CXL 32 GB/s](results/raw_cxl32.zip), [CXL 64 GB/s](results/raw_cxl64.zip), [CXL 128 GB/s](results/raw_cxl128.zip) |
 | AI use | [Disclosure](../AI_USE.md) |
 
-The raw archives use identical work-unit paths so they can be extracted into one directory and passed to `analyze.py`. Each archive covers one architecture. Shared inputs and case manifests have identical content across archives. A request row is one LLM invocation. A memory row is one explicit ASTRA-Sim transfer. HBM KV rows report logical tensor bytes from scheduled batches.
+The raw archives use identical work-unit paths so they can be extracted into one directory and passed to `analyze.py`. Each archive covers one architecture. Shared inputs and case manifests have identical content across archives. A request row is one LLM invocation. Each explicit ASTRA-Sim memory transfer has an issue row and a completion row. HBM KV rows report logical tensor bytes from scheduled batches.

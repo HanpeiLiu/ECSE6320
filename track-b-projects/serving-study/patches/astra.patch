@@ -76,7 +76,7 @@ index 152dc30..4975053 100644
      uint32_t pim_channel_id;
      uint64_t pim_runtime;
 diff --git a/astra-sim/workload/Workload.cc b/astra-sim/workload/Workload.cc
-index abdd3a5..f28e5fa 100644
+index abdd3a5..d0bba25 100644
 --- a/astra-sim/workload/Workload.cc
 +++ b/astra-sim/workload/Workload.cc
 @@ -14,7 +14,9 @@ LICENSE file in the root directory of this source tree.
@@ -89,7 +89,7 @@ index abdd3a5..f28e5fa 100644
  #include <stdlib.h>
  #include <unistd.h>
  
-@@ -27,6 +29,34 @@ using AstraSim::MemoryLocationType;
+@@ -27,6 +29,44 @@ using AstraSim::MemoryLocationType;
  typedef ChakraProtoMsg::NodeType ChakraNodeType;
  typedef ChakraProtoMsg::CollectiveCommType ChakraCollectiveCommType;
  
@@ -97,49 +97,63 @@ index abdd3a5..f28e5fa 100644
 +void write_memory_event(
 +    Chakra::ETFeederNode& node,
 +    const WorkloadLayerHandlerData& request,
-+    int iteration) {
-+    static const char* path = std::getenv("TRACKB_MEMORY_EVENTS");
++    int iteration,
++    bool issued) {
++    static const char* issue_path = std::getenv("TRACKB_MEMORY_ISSUES");
++    static const char* completion_path = std::getenv("TRACKB_MEMORY_EVENTS");
++    const char* path = issued ? issue_path : completion_path;
 +    if (path == nullptr) {
 +        return;
 +    }
-+    static std::ofstream trace(path);
-+    if (!trace) {
-+        throw std::runtime_error("Cannot write Track B memory events");
-+    }
-+    static bool header_written = false;
-+    if (!header_written) {
++    static std::ofstream issues, completions;
++    auto& trace = issued ? issues : completions;
++    if (!trace.is_open()) {
++        trace.open(path);
++        if (!trace) {
++            throw std::runtime_error("Cannot write Track B memory events");
++        }
 +        trace << "rank\titeration\tnode\ttier\tdevice\top\tname\tbytes\t"
-+                 "arrival_ns\tstart_ns\tcomplete_ns\n";
-+        header_written = true;
++                 "arrival_ns";
++        if (!issued) {
++            trace << "\tstart_ns\tcomplete_ns";
++        }
++        trace << '\n';
 +    }
 +    trace << request.sys_id << '\t' << iteration << '\t' << node.id() << '\t'
 +          << node.tensor_loc() << '\t' << request.device_id << '\t'
 +          << (node.type() == ChakraNodeType::MEM_LOAD_NODE ? "read" : "write") << '\t'
 +          << node.name() << '\t' << node.tensor_size() << '\t'
-+          << request.memory_issue_tick << '\t' << request.memory_service_tick << '\t'
-+          << Sys::boostedTick() << '\n';
++          << request.memory_issue_tick;
++    if (!issued) {
++        trace << '\t' << request.memory_service_tick << '\t' << Sys::boostedTick();
++    }
++    trace << '\n';
 +}
 +}  // namespace
 +
  Workload::Workload(Sys* sys, string et_filename, string comm_group_filename) {
      string workload_filename = et_filename + "." + to_string(sys->id) + ".et";
      // Check if workload filename exists
-@@ -212,6 +242,8 @@ void Workload::issue_mem(shared_ptr<Chakra::ETFeederNode> node) {
+@@ -212,6 +252,12 @@ void Workload::issue_mem(shared_ptr<Chakra::ETFeederNode> node) {
      wlhd->workload = this;
      wlhd->node_id = node->id();
      wlhd->device_id = node->tensor_device();
 +    wlhd->memory_issue_tick = Sys::boostedTick();
 +    wlhd->memory_service_tick = wlhd->memory_issue_tick;
++    if (node->type() == ChakraNodeType::MEM_LOAD_NODE ||
++        node->type() == ChakraNodeType::MEM_STORE_NODE) {
++        write_memory_event(*node, *wlhd, iteration, true);
++    }
      if (node->type() == ChakraNodeType::PIM_COMP_NODE) { // pim implementation
          wlhd->pim_enabled = true;
          wlhd->pim_channel_id = node->tensor_channel();
-@@ -433,6 +465,11 @@ void Workload::call(EventType event, CallData* data) {
+@@ -433,6 +479,11 @@ void Workload::call(EventType event, CallData* data) {
              shared_ptr<Chakra::ETFeederNode> node =
                  et_feeder->lookupNode(wlhd->node_id);
  
 +            if (node->type() == ChakraNodeType::MEM_LOAD_NODE ||
 +                node->type() == ChakraNodeType::MEM_STORE_NODE) {
-+                write_memory_event(*node, *wlhd, iteration);
++                write_memory_event(*node, *wlhd, iteration, false);
 +            }
 +
              if (sys->trace_enabled) {

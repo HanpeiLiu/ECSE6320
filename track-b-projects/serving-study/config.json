@@ -21,6 +21,8 @@
   "primary_cxl_gb_s": 64,
   "sensitivity_cxl_gb_s": [32, 128],
   "sensitivity_sessions": [16, 64],
+  "trace_sensitivity_sessions": 64,
+  "intermediate_window_ms": [30, 60],
   "scheduler_max_sequences": 32,
   "scheduler_token_budget": 2048
 }

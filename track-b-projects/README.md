@@ -2,7 +2,7 @@
 
 ECSE 4320/6320 Track B, Topic 1. This project measures how aligned LLM agent resumes affect request-level tail latency in a trace-driven, two-tier memory model.
 
-The main study now uses **LLMServingSim 2.0 and ASTRA-Sim** to replay closed-loop agent sessions on two GPU replicas with optional shared CXL memory. It includes a native deployment, modified simulator, 84 validated runs, raw data, and an updated report. [Study entry point](serving-study/README.md) · [Updated report](serving-study/REPORT.md)
+The main study uses **LLMServingSim 2.0 and ASTRA-Sim** to replay closed-loop agent sessions on two GPU replicas with optional shared CXL memory. It includes a native deployment, modified simulator, 96 validated runs, hardware and trace sensitivity experiments, raw data, and a report. [Study entry point](serving-study/README.md) · [Report](serving-study/REPORT.md)
 
 ## Earlier open-loop model
 
