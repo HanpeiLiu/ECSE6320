@@ -1,0 +1,315 @@
+\documentclass[10pt,conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{array,booktabs,tabularx}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+
+\begin{document}
+\title{CXL Tiered Memory: How Should the OS Decide Which Pages Stay in Local DRAM?}
+\author{\IEEEauthorblockN{Hanpei Liu}
+\IEEEauthorblockA{ECSE 6320, Advanced Computer Systems\\
+Rensselaer Polytechnic Institute}}
+\maketitle
+
+\begin{abstract}
+Compute Express Link (CXL) lets a processor address memory on an expansion device alongside its local DRAM. The resulting difference in latency, bandwidth, and capacity gives the operating system a placement problem. This survey examines six systems that address different parts of that problem: TPP, Memtis, Nomad, Colloid, SoAR/ALTO, and PACT. Allocation headroom and page size determine which placements are feasible. Migration mechanisms determine the cost of changing them. Loaded latency and memory-level parallelism determine how much application progress a placement can recover. Taken together, the studies support reserving local DRAM for pages with high expected stall savings per byte, while accounting for the page displaced, migration traffic, and contention. The central remaining challenge is estimating those net benefits cheaply and reliably under real CXL workloads with changing phases and competing applications.
+\end{abstract}
+
+\begin{IEEEkeywords}
+CXL, tiered memory, page placement, page migration, memory-level parallelism, operating systems
+\end{IEEEkeywords}
+
+\section{Introduction}
+A server's direct-attached DRAM must fit within the capacity supported by its memory channels and modules. CXL makes it possible to add a separate memory device while allowing the processor to continue using ordinary loads and stores to access its contents. The operating system (OS) can expose an expander as a memory-only NUMA node and decide which physical pages to allocate there. Many applications can then fit their working sets in main memory even when the local DRAM tier is too small. The practical question is how much performance the server can retain while doing so. TPP frames this problem in the context of production workloads whose memory activity is unevenly distributed \cite{tpp}.
+
+A simple placement policy keeps the most frequently accessed pages in the faster tier. This is a reasonable starting point when the workload is stable, the local path consistently has lower latency, and each access benefits similarly from that lower latency. The studies surveyed here show how each condition can break. A page can become cold before the kernel recovers the cost of moving it. The local memory path can become congested enough to take longer than the alternate path. A page accessed infrequently can still block progress on a chain of dependent reads. These are different failure modes, and the distinctions matter for selecting a remedy.
+
+This report follows six representative papers published between 2023 and 2026. TPP supplies allocation headroom and transparent promotion. Memtis uses an access histogram and selective huge-page splits to spend fast-tier capacity more precisely. Nomad reduces the cost of a round trip by preserving a slow-tier shadow. Colloid adjusts the distribution of traffic using latency under load. SoAR and ALTO incorporate the ability of the processor to overlap memory requests. PACT estimates the CPU stalls attributable to individual slow-tier pages \cite{tpp,memtis,nomad,colloid,beyond,pact}.
+
+The comparison is organized around decisions made by a running OS. It starts with what can fit, continues with what it costs to move a page, and then examines what the move saves under the current traffic and access pattern. Finally, it brings those decisions together in a marginal-benefit model and identifies what the published evidence can establish. The analysis uses the studies' reported results and explicitly labeled numerical examples. Performance figures are interpreted within their workloads, configurations, and baselines.
+
+\section{The Placement Problem}
+\subsection{Two Paths to Main Memory}
+A load that misses in the processor's caches is served according to its physical address. For local DRAM, requests travel through the processor's memory controller and DDR channels. For device-attached memory, requests traverse the host's CXL path to the expander and its controller. A CXL expander may itself contain DRAM. The difference relevant to placement lies in the path, controller, and available resources. Figure~\ref{fig:paths} shows the two demand paths and the separate operation that changes placement, based on the architecture and OS abstractions described in TPP and Colloid \cite{tpp,colloid}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{cxl-memory-paths.pdf}
+\caption{Demand accesses go to the tier holding the mapped frame. The dashed arrows denote OS-directed promotion and demotion. This is a conceptual diagram of a two-tier host.}
+\label{fig:paths}
+\end{figure}
+
+Idle access latency measures a request on a lightly loaded path. Loaded latency includes time waiting in queues. Sustainable bandwidth describes the amount of traffic a tier can service per unit of time, subject to the access pattern and configuration. A single thread following a dependency chain may see substantial latency while consuming little bandwidth. A streaming loop can keep many requests outstanding and approach a bandwidth limit. Two tiers with similar idle latency can therefore have different effects on the same program when the system is busy.
+
+A remote NUMA node provides a useful experimental stand-in because Linux already supports allocating pages to particular nodes and migrating between them. Experiments can disable cores on the remote node and, on some systems, change its uncore frequency to approximate a target latency. The remote socket and a CXL expansion device have different interconnects and controller behavior. Matching one latency value leaves sustained bandwidth, write traffic, queueing, and performance-counter visibility to be verified independently. This matters when comparing the evaluation setups in Section~\ref{sec:evidence}.
+
+\subsection{Placement over a Page's Lifetime}
+An OS makes an initial placement decision when allocating a physical frame. Demand allocation gives it limited evidence about future reuse. Pages assigned to the slow tier may become valuable later, and pages in local DRAM may stop receiving accesses. Promotion moves a page into the local tier. Demotion moves it out. An ordinary program continues to address the page through its virtual address after migration.
+
+Moving a page generally requires a destination frame, a copy or equivalent reuse of existing data, and a change to the mapping. The kernel must also maintain consistency with concurrent readers and writers. Depending on the mechanism, migration can block an application access or cause translation invalidation. Migration consumes capacity while both copies exist and generates traffic competing with the workload. A target placement may be beneficial in steady state even if the path to that placement is expensive \cite{nomad}.
+
+Initial allocation also competes with migration for the same headroom. If the OS fills the fast tier completely with the present best set, a burst of allocations has to spill or trigger immediate reclamation. If it holds too much capacity in reserve, useful live data stays on the slow tier. The placement decision has a time dimension even before any hotness estimator is introduced.
+
+Page size changes the feasible set. A two-mebibyte huge page represents 512 frames of four kibibytes each, and it can provide greater translation lookaside buffer (TLB) reach than the same region mapped by small pages. If only a few of those frames are heavily reused, whole-page placement consumes local capacity that could serve unrelated working data. Splitting exposes finer choices and increases the number of mappings required to cover a region. Memtis treats this as a capacity and translation tradeoff \cite{memtis}.
+
+\subsection{The Quantity the OS Should Estimate}
+Access frequency is inexpensive relative to a full prediction of program execution and often correlates with reuse. A useful ranking nevertheless needs to approximate the benefit of a counterfactual: how would the same program run if this page were local over the next useful interval? That benefit depends on future accesses, the latency of both paths under the expected load, and how much of their difference would become visible to the application.
+
+A loaded latency reduction can have little effect when the processor overlaps it with other requests. A modest latency reduction can be valuable when the reduced wait is repeated on a serial dependency chain. In either case, moving one page can change queueing for other pages. The cost of occupying a scarce fast frame also depends on the page the OS would otherwise leave there. This is why measuring the slow-tier cost of the candidate alone cannot fully determine the best exchange.
+
+For example, consider two equal-size regions. The first receives a stream of predictable reads and the second contains a pointer chain. If the pointer chain repeatedly waits for the next address and the streaming traffic can overlap requests, placing the chain in the fast tier can help even if its access count is smaller. If the slow path saturates under the stream, the same choice could transfer the bottleneck to bandwidth. Beyond Hotness isolates one such comparison on a specific testbed and measures the outcome \cite{beyond}.
+
+\begin{table*}[t]
+\caption{The six studies viewed through the OS decisions they change.}
+\label{tab:decisions}
+\centering
+\begin{tabularx}{\textwidth}{@{}l p{0.19\textwidth} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Study & Placement signal & Main decision or mechanism & Important condition or limitation \\
+\midrule
+TPP \cite{tpp} & Free-page watermarks and page activity & Reserve room for allocations and promote active pages sampled on CXL. & A reserve costs fast capacity. Active pages can churn when the hot set spills. \\
+Memtis \cite{memtis} & Sampled access histogram and subpage skew & Size the hot set for the fast tier and selectively split huge pages. & Sampling may miss rare accesses. Splitting reduces TLB reach. \\
+Nomad \cite{nomad} & Existing migration candidates and shadow validity & Keep a slow-tier copy after promotion and reuse it on demotion. & Shadows use capacity and writes can invalidate them. \\
+Colloid \cite{colloid} & Average loaded latency by tier & Move traffic toward the lower-latency path under current contention. & Feedback takes time to converge and observes aggregate conditions. \\
+SoAR/ALTO \cite{beyond} & Amortized offcore latency & Rank objects offline or regulate promotions in an existing policy. & Profile stability and runtime threshold calibration affect decisions. \\
+PACT \cite{pact} & Estimated stall cycles attributed to pages & Accumulate slow-tier page scores and prioritize high-score promotions. & Mixed access streams can bias the within-window attribution. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Using Local Capacity Effectively}
+\subsection{TPP and Allocation Headroom}
+TPP addresses the relationship between reclamation and allocation in a Linux-based tiered system. Its motivating scenario is a local tier that contains older pages when a new request arrives. New allocations need a frame immediately and may be used intensively during processing. If reclamation only makes the minimum amount of space needed for current pressure, a burst can use up the available local frames and place some newly created pages on the slow node. They can spend an important part of their lifetime there before reactive promotion finds them.
+
+TPP separates the allocation watermark from the higher stopping watermark for background demotion. Background work can continue beyond the point at which new local allocations are allowed, leaving a reserve for subsequent demand. Demotion can move less active data to the capacity tier even when total system memory is sufficient. This distinguishes local-tier pressure from system-wide shortage and lets the kernel use the CXL node as a destination for reclaimable memory before falling back to more disruptive alternatives \cite{tpp}.
+
+A reserve serves two consumers. Fresh allocations benefit because their first accesses can already be local. Promotions benefit because a previously allocated page can move as soon as the OS observes it has become active. At the same time, all reserved frames are unavailable for existing resident pages until a request claims them. A fixed background target therefore encodes an assumption about the rate and burstiness of allocation. For a steady cache with a working set barely larger than the local tier, overly aggressive demotion may feed a cycle in which a page is demoted and soon faulted back.
+
+TPP adapts Linux NUMA balancing for promotion. It samples pages on the capacity tier via NUMA hint faults and uses activity in the kernel's page lists to decide which candidates are worth bringing back. Restricting promotion to active pages prevents incidental accesses from flooding the fast tier immediately. The resulting signal captures reuse and recency in a Linux-friendly way. It does not estimate the exposed wait that individual accesses put on the core. Even a useful hint fault can arrive too late for a short-lived burst, and failures to obtain a destination frame can make scanning fruitless.
+
+TPP used pre-production FPGA CXL devices for functional validation and primarily used dual-socket machines with remote memory configured to mimic CXL for performance measurements. The authors evaluated two local-to-capacity ratios, including a more constrained expansion setting, with production workloads \cite{tpp}. That scope grounds the allocation mechanism in real access behavior. An OS design decision supported by those workloads is to treat headroom as a small resource separate from both resident hotness and total free memory. The amount of headroom remains an objective for adaptation when allocation pressure varies.
+
+\subsection{Memtis and the Granularity of Placement}
+Memtis revisits which existing pages occupy the fast tier once capacity is available. A fixed number of recent accesses can label too many pages as hot when demand is broad, or too few when most pages receive fewer samples. A hot list larger than the tier leaves the policy with excess candidates and can produce churn. A list far smaller than the tier leaves room for pages that happen to reside there even though more frequently used data is remote.
+
+Memtis uses processor event-based sampling to collect memory-access information and groups pages into a histogram based on approximate access frequency. It scans the distribution to choose a hot threshold relative to the available fast memory. Separate hot and cold thresholds allow a middle set to stay where it is, reducing migrations when the inferred value difference is weak. The histogram provides an efficient way to compare distributions across the workload even though the true future access order is unknown. It also exposes the volume of hot pages instead of merely reporting whether an individual page passed a threshold \cite{memtis}.
+
+A placement histogram at huge-page granularity can obscure where requests land within a page. Memtis maintains an estimate of how subpages would be classified if huge pages were split. This helps identify cases in which a small hot region consumes the space of an entire huge page. The kernel can split only pages whose estimated extra fast-tier hits warrant the cost and then move the useful small pages. A split incurs translation-management work, and additional small-page mappings may increase TLB misses after the split. A uniformly active huge page is a poor candidate for this optimization, since the whole region benefits from residency and the larger translation.
+
+A simple calculation illustrates the opportunity. If 32 of 512 subpages contain the useful working set, keeping only those subpages local uses 128 KiB instead of 2 MiB. The remaining 1,920 KiB could hold other pages. This calculation describes capacity alone. A real move must cover the split, translation, and migration costs, and the number of useful subpages can increase in a later phase. Measuring fast-tier byte occupancy together with useful references per byte would give a more informative result than reporting only how many huge pages were split.
+
+The paper evaluates Memtis with both Optane persistent memory and a cross-NUMA CXL emulation. The emulated CXL latency is 177 ns in the reported setup. Memtis reports improvements over TPP on its evaluated CXL-emulated applications, and its Optane setting exercises a larger difference between tiers \cite{memtis}. The resulting evidence supports adaptive classification and selective splitting, with magnitude dependent on the testbed and workload. A sampling mechanism is especially weak at distinguishing very rare references. This matters because an infrequent reference may still lie on a dependent path, a case the later papers treat as a placement problem in its own right.
+
+\subsection{Capacity Is a Policy Input}
+TPP and Memtis address complementary constraints. TPP gives the OS a way to make space ahead of demand. Memtis asks how to spend the space available for resident data. They can also compete for the same bytes. A larger reserve shrinks the room for the set that Memtis classifies as hot. Splitting huge pages can free useful capacity and reduce the number of forced demotions, but the gain may be temporary if the active subregions change quickly. Any combined policy needs an explicit accounting of currently free frames, reserved frames, and live data, preferably by node and page size.
+
+The choice of a resident set should account for time to refill the reserve. A burst consisting of short-lived buffers may end before the sampling window identifies them at all. Initial placement has high value in this setting. A durable in-memory index with changing hot objects instead benefits from periodic re-ranking. This distinction suggests that an OS should evaluate its first-touch path and its background migration path separately. A high fast-tier hit rate at the end of a run can hide poor placement during the phases that dominated latency.
+
+\section{Reducing the Cost of Changing Placement}
+\subsection{Conventional and Non-Exclusive Migration}
+A page selected by Memtis or a similar policy can become cold after promotion, or the OS can need the frame for newly active data. Consider a page initially served from CXL. With conventional exclusive placement, moving the page into DRAM transfers its contents and frees the source copy. Returning the page later transfers the same contents back, even if no application write changed them. Changing activity can turn a useful promotion into one half of an expensive round trip.
+
+Nomad retains the capacity-tier source as a shadow after a successful promotion. The DRAM copy is the live mapping. If the shadow remains valid at demotion, the kernel can redirect the mapping to the existing slow-tier frame and avoid another copy. A subsequent write can invalidate the shadow. The kernel must also reclaim retained copies when the slower tier needs space. This approach exchanges additional slow-tier occupancy for lower migration traffic and shorter demotions on pages whose contents remain unchanged \cite{nomad}.
+
+The paper also separates the copying and commitment of a promotion with a transactional migration mechanism. The system can attempt the copy while the application continues and check for changes before committing the result. A conflict can abort the operation, leaving the kernel with wasted copy work and a possible retry. Certain pages with multiple mappings fall back to synchronous migration because manipulating the multiple mappings increases the costs of the transactional path. The policy's expected cost therefore depends on write activity, mappings, and the ability to keep the shadow.
+
+This design changes migration economics without requiring a new performance ranking for pages. Its effects can be viewed separately. Transactional copying can reduce blocking on the operation that brings a page up. A valid shadow can remove the data copy on the way down. Both mechanisms still consume kernel work. Under memory pressure, the number of valid retained shadows may be small, and a write-heavy workload can make nominally eligible pages expensive to move. Those conditions reduce the savings from keeping copies.
+
+\subsection{Evidence from Working Sets That Spill}
+Nomad's motivating microbenchmark accesses pages with a configurable Zipf distribution. Local DRAM has 16 GB in the selected configuration. The authors compare a 10 GB working set with a 24 GB working set and vary initial page placement. In the larger case, TPP keeps moving pages instead of reaching a stable assignment in the reported experiment. While TPP is actively migrating, the configuration with migration disabled delivers more bandwidth. When the working set fits and the initial placement is poor, TPP can deliver significantly higher steady-state bandwidth once it finishes moving the hot pages \cite{nomad}.
+
+The timing of measurement changes the apparent answer. During convergence, migration traffic and blocking are part of the workload a deployed system experiences. After convergence, the steady-state assignment determines access performance. A short run with recurrent changes may resemble the first measurement for most of its lifetime. A long run with a stable set may justify the transition cost and resemble the second. A valid comparison reports phase transition time and cumulative useful work as well as the final throughput.
+
+Nomad also includes an experiment with Redis and YCSB in which the tested migration policies lost to the no-migration baseline. In the reported cases, access was sufficiently random that an individual promoted page was unlikely to receive enough future reuse. A cheaper copy mechanism helps when a move is needed, while abstention avoids the traffic, remapping, and destination occupancy together. Evaluating a no-migration baseline with identical initial placement helps separate the benefit of the final placement from the cost of reaching it \cite{nomad}.
+
+The reported platforms include FPGA devices, a pre-market CXL memory configuration on AMD Genoa, and an Optane configuration. The range demonstrates the sensitivity of migration cost to platform properties. It also means a result from one platform should carry its local-to-remote ratio, workload phase, or device condition with it. The software idea generalizes as a comparison between shadow reuse and copying, while the performance tradeoff needs measurements for the candidate deployment.
+
+\section{Expected Benefit under Load}
+\subsection{Colloid and the Loaded Latency of a Tier}
+The first part of estimating a move's benefit is estimating how quickly each tier would serve the access. A fast designation based on idle latency can be misleading once the local controller is busy. If hot pages are concentrated in local DRAM, their requests can queue for the same resources. An alternate tier with higher idle latency may have spare service capacity. In that case, directing some demand to the alternate tier can reduce average loaded latency.
+
+Colloid studies this effect by varying interference on the default path. In its Figure~2(a), the curves for the default tier rise with contention while those for the alternate tier remain comparatively flat. They cross under the reported NUMA test conditions \cite{colloid}. The observation changes the meaning of the tier label. Local placement is often good at light load, and under pressure the marginal request can be faster on the alternate tier. The location of the crossover depends on the system and load. It should not be read as a fixed latency threshold for a physical CXL device.
+
+Let $p$ represent the fraction of requests served by the default tier, and let $L_D(p)$ and $L_A(1-p)$ denote the loaded response latencies of the two tiers at that split. A useful operating point in Colloid's model balances the two loaded latencies when such a split is feasible \cite{colloid}. Moving pages changes $p$ indirectly because equally sized pages generate different request rates. A small change in resident bytes can move a large share of traffic, and placing many hot pages at once can overshoot the desirable split. A migration controller has to measure the result of a batch before it commits to a similarly large follow-up change.
+
+Colloid uses measurements of the latency seen by requests and adjusts the traffic split through the underlying page tiering policy. The paper integrates the approach with different systems, including TPP, HeMem, and Memtis. Those implementations do not have identical instrumentation cost. In the measured setup, the TPP integration adds a core for latency measurement and reports 4--6.5\% CPU overhead. The HeMem and Memtis integrations report less than 2\% in those experiments \cite{colloid}. The tradeoff is between obtaining a signal quickly enough to adapt and taking resources away from the application.
+
+An interval of high loaded latency can indicate that a tier needs relief. It does not identify the particular pages whose delayed accesses block application progress. A policy optimizing average latency still has to select pages to move and account for the effects of the move on other workloads. For example, a large stream can dominate the average while a smaller dependent stream accounts for more execution delay. Colloid's feedback therefore complements page-granular estimates of the impact of a latency change. It supplies a condition that a static page ranking cannot capture on its own.
+
+\subsection{Beyond Hotness and Exposed Waiting}
+The next part of estimating a benefit is determining how much access latency the CPU actually exposes. Memory-level parallelism (MLP) describes the overlap of outstanding memory requests. A loop over an array can expose addresses early enough that several requests are issued together. A pointer chase obtains the next address from the current memory response. Additional latency in the first case can overlap with other requests or useful work. In the second case, repeated dependent waits can extend the execution path almost directly.
+
+Beyond Hotness constructs a controlled comparison between these patterns. One thread scans a 2 GB buffer and another follows pointers through a separate 2 GB buffer. In the experiment, the sequential pages are approximately 13.6 times hotter on average. The sequential thread operates with measured MLP of seven and the dependent thread with MLP of one. Placement of the hotter buffer in DRAM achieves 52.4\% of all-DRAM performance. Giving DRAM to the lower-frequency pointer chain improves relative performance by 34\% over that hotness-based placement \cite{beyond}. The numerical comparison applies to the particular two-thread workload and configuration. Its significance is that access frequency alone orders the buffers the wrong way for that workload.
+
+The paper introduces amortized offcore latency (AOL) to account for overlapping misses when predicting a performance impact. SoAR uses the signal to profile and rank program objects before selecting their initial allocation. Long-lived objects with stable access patterns can benefit because the system spends the fast frames where a slowdown would otherwise be larger. The offline profile assumes useful similarity between the profiling run and execution. The object-level ranking also assumes approximately uniform behavior within an object. A single object with a small serially accessed region and a large streaming region makes that assumption particularly consequential.
+
+ALTO applies the same idea online to regulate promotions made by an existing migration policy. It can filter moves during phases where latency is substantially overlapped. Since candidate discovery remains in the underlying policy, regulating the promotion stream does not directly supply a performance score for every page that policy omits. The paper uses configured AOL thresholds. Under one severe bandwidth-contention test with nine background memory-load threads, ALTO combined with Colloid was 3\% slower than Colloid with the default thresholds. Retuning the thresholds improved the result \cite{beyond}. The counterexample points to the practical difficulty of deciding whether a change in a measured signal reflects access overlap, a longer path through the memory system, or both.
+
+The table in Section~\ref{sec:evidence} distinguishes the paper's remote NUMA emulation from its ASIC CXL expander. The two testbeds differ in both latency and bandwidth, so they help test more than one relative memory speed. For policy design, that variety motivates measurement with the access pattern and traffic of the target application. An array scan can become bandwidth-limited on a particular slow path even though it tolerates an incremental latency difference when the path has spare capacity.
+
+\subsection{PACT and Per-Page Stall Attribution}
+PACT converts the performance idea into an online page ranking. Its page access criticality (PAC) score represents an estimate of CPU waiting attributed to accesses to a page. The paper first estimates the aggregate stall cost of the slow tier using last-level cache misses and per-tier MLP. It measures outstanding memory requests with hardware counters. The method then takes samples of individual slow-tier accesses, associates those samples with page addresses, and apportions the total stall estimate over the sampled pages \cite{pact}.
+
+Writing $S_w$ for the estimated slow-tier stall cycles in a window $w$, $a_{p,w}$ for the number of samples for page $p$, and $A_w$ for the total samples, the attributed cycles for a sampled page are
+\begin{equation}
+  S_{p,w} = S_w \frac{a_{p,w}}{A_w}, \qquad A_w > 0 .
+  \label{eq:pact}
+\end{equation}
+The paper uses a 20 ms window in its implementation. The ranking accumulates these estimates over time, with an optional cooling factor. In an illustrative window with 100 estimated stall cycles, three samples for page X, and one for page Y, the rule attributes 75 cycles to X and 25 to Y. Over different windows, the stall cost allocated per sample can change when MLP or slow-tier misses change. Two pages with equal total samples can therefore receive different accumulated scores if their samples occur in different execution phases.
+
+The attribution assumes that samples within the same window and tier have comparable costs. If a high-frequency scan and a low-frequency dependent chain are active in the same window, proportional allocation can assign too many stalls to the scan. Shorter windows reduce some temporal mixing but also reduce the samples available per page. Co-located streams can coexist even in a very short window. The paper discusses this limitation and reports a controlled co-location experiment \cite{pact}. Per-thread, per-stream, or instruction-level exposed latency measurements would test whether finer attribution remains practical outside a controlled setup.
+
+PACT uses the page score mainly for deciding which slow-tier pages to promote. It makes fast space through Linux recency-based demotion and regulates migration activity. A high slow-tier PAC score identifies an opportunity to investigate. The actual benefit still depends on how fast the same accesses would complete in the fast tier and which page would lose that frame. The paper evaluates the system primarily with a slower remote NUMA configuration on a dual-socket Intel Skylake platform. Its ranking and overhead results provide useful evidence for the studied configurations, and physical CXL validation is important when a device has different traffic limits or performance-counter support.
+
+\begin{table*}[t]
+\caption{Experimental platforms and comparisons used in the surveyed papers. Each reported result is tied to its own baseline and workload.}
+\label{tab:evidence}
+\centering
+\begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Study & Slow tier or platform & Example comparison & Main evidence boundary \\
+\midrule
+TPP & Remote NUMA for most performance tests. FPGA CXL for functional validation. & Production services under two local-to-capacity ratios. & Local allocation benefits depend on the demand pattern and available headroom. \\
+Memtis & Optane and remote NUMA configured to emulate CXL. & Workloads with different hot sets, access skew, and huge-page usage. & Changing the medium changes the benefit of a fast-tier hit and of a split. \\
+Nomad & FPGA CXL, pre-market CXL devices, and an Optane system. & Working sets that fit and spill, with a no-migration baseline. & Read/write mix and initial placement affect how much traffic a shadow saves. \\
+Colloid & Dual-socket remote NUMA testbed. & Contention sweeps and changes in the best traffic split. & The loaded latency crossing depends on interference and the available paths. \\
+SoAR/ALTO & Remote NUMA and an ASIC CXL expander. & Sequential versus dependent reads, with both static and dynamic placement. & Profile quality and threshold calibration affect the predicted benefit. \\
+PACT & Remote NUMA slowed to emulate CXL. & Multiple tier ratios, page sizes, and access patterns. & Sampling fidelity and hardware-counter availability matter for attribution. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{A Marginal-Benefit Rule for Local DRAM}
+\label{sec:rule}
+\subsection{Comparing a Promotion with the Alternative}
+The six approaches can be combined conceptually by considering a candidate promotion as a change to an existing placement. A candidate page $p$ has size $b_p$ and an expected phase lifetime $H$. Estimate how much visible memory waiting its future requests would avoid if served locally over $H$. Then account for any page $q$ that loses its local frame, for the movement and mapping work, and for the change in interference seen by other requests. A feasible placement needs enough local capacity after reserving space for upcoming allocations and enough migration bandwidth to avoid destabilizing the workload.
+
+One way to express the decision in units of execution time for a comparable horizon is
+\begin{equation}
+\begin{aligned}
+\Delta_{p,q}(H) ={}& B_p(H) - D_q(H) \\
+  &{}- C_{p,q}(H) - E_{p,q}(H),
+\end{aligned}
+\label{eq:net}
+\end{equation}
+where $B_p$ is predicted exposed waiting avoided by bringing $p$ into local DRAM, $D_q$ is the waiting added by displacing $q$, $C_{p,q}$ is the cost of moving and remapping the relevant pages, and $E_{p,q}$ is the extra waiting imposed on other traffic. Interference that improves other traffic can make $E_{p,q}$ negative. If a suitable free frame exists outside the allocation reserve, the displacement term can be zero. If a candidate occupies multiple frames, the displacement term can cover the whole set evicted to make room.
+
+The accounting model gathers the mechanisms in Table~\ref{tab:decisions}. TPP constrains free space, Memtis influences the byte size of a candidate, Nomad lowers part of the movement cost, Colloid observes the load-dependent latency difference, and SoAR/ALTO and PACT estimate aspects of visible waiting. Figure~\ref{fig:decision} shows how the proposed policy would use these inputs to decide whether to promote a page. The model is a synthesis of the surveyed designs.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{page-placement-decision.pdf}
+\caption{The proposed admission rule compares expected savings with the costs of a specific exchange over the same phase. A move also has to fit within the available capacity and the migration budget.}
+\label{fig:decision}
+\end{figure}
+
+\subsection{Three Illustrative Decisions}
+Consider equal-size pages and a phase estimated to last long enough that putting one page in DRAM saves 90 units of exposed waiting. Demoting the resident page adds 55, movement costs 20, and the change in queueing adds 5. The net saving is 10 units. If the phase instead ends early, leaving time to recover only 50 units of the initial benefit, the exchange becomes harmful when the other terms remain the same. This numerical example illustrates why a sample indicating recent activity is insufficient to justify a migration by itself.
+
+For a second example, suppose a frequently accessed huge page contains a small region with high stall savings and a large region scanned with considerable overlap. Giving the whole page a single score reserves capacity for both. Splitting lets the OS move the high-value region and compare that space against the needs of other pages. A sustained increase in TLB misses can consume the expected gain. The relevant comparison includes both the additional stall savings obtained with the split and translation costs across the remaining lifetime of the region.
+
+For a third example, suppose a resident page has a valid Nomad shadow. Evicting it can be cheaper than evicting an equally cold page that requires a writeback copy. The two pages might have identical hotness and estimated future wait, yet the first gives up its local frame more cheaply. If another tenant is already saturating the CXL path, the reduced migration traffic can be especially important. When the shadow is stale or the capacity tier is short of memory, the relative advantage may disappear. This makes shadow status a property of a specific candidate transition rather than a fixed property of the page.
+
+\subsection{A Controller Based on the Available Signals}
+A practical controller can approximate the comparison without predicting the future precisely. A coarse, inexpensive sampler first identifies plausible candidates and estimates active bytes. A second stage combines evidence about the candidate's latency sensitivity with the current measured behavior of each path. Candidate promotions can then be matched against readily demotable residents and a minimum predicted improvement. For large pages, estimated benefit per byte helps compare placements that consume different amounts of fast memory, with a separate decision about whether a split is worthwhile.
+
+The controller needs a reason to defer a move. It can keep a gap between promotion and demotion thresholds, require evidence across multiple samples for a weak candidate, and limit the number of concurrent migrations. Strong evidence of a phase change can reduce the delay. A low-confidence signal or a wide margin of uncertainty favors preserving the current placement until more evidence arrives. Allocation emergencies still require a path that can free frames independently of the periodic estimator.
+
+The cost of observing these signals belongs in an evaluation. A sampling process can consume a core or interfere with application counters. A measurement taken after a migration can reflect the copy itself rather than the workload's normal requests. It is useful to separate quiet measurement intervals from migration bursts and to record decisions that were examined but deferred. The controller could also use cheap estimates for most pages and collect more detailed information only for the candidates near a placement threshold.
+
+\section{What the Evaluations Establish}
+\label{sec:evidence}
+\subsection{Platform and Baseline Matter}
+Table~\ref{tab:evidence} places each evaluation in context. TPP draws on production workload characteristics and validates operation on FPGA devices, while its performance evaluation primarily uses emulation. Memtis combines Optane with emulated CXL. Nomad includes actual CXL connections and also tests different media. Colloid isolates traffic interference using a remote NUMA testbed. Beyond Hotness provides both emulated and ASIC CXL results. PACT reports a detailed evaluation on an emulated CXL configuration. The six papers together support testing several distinct mechanisms. Their platform differences prevent treating published speedups as outcomes of a single benchmark suite \cite{tpp,memtis,nomad,colloid,beyond,pact}.
+
+Even the same baseline wording can denote different experiments. An all-DRAM run uses an ideal capacity configuration and is useful for quantifying slowdown relative to fast memory. It may be infeasible for the target server's local capacity. A no-migration baseline fixes a realizable placement, but its results depend on where the pages start. A default Linux baseline reflects a particular kernel and its options. A result relative to all slow-tier memory describes the effect of recovering a local tier's benefit from a deliberately slow configuration. These choices answer different questions even when the reported ratios have similar magnitudes.
+
+Page budgets also need careful comparison. A fast-to-slow physical capacity ratio says how much memory the system makes accessible in each tier. A fast-tier budget relative to the workload's resident footprint says how much of that workload can fit locally. The ratio to the hot working set helps interpret whether migration can converge at all. The last quantity is time dependent and difficult to define precisely, so explaining how it was estimated is part of the experiment. Comparing two systems at the same nominal tier ratio can be misleading when their working sets differ.
+
+\subsection{Measurements that Explain the Outcome}
+A study of placement should report application throughput or completion time, and tail latency when the application serves interactive requests. Near-term loss during migration matters as well as longer-term averages. Migration measurements should distinguish decisions to promote, successful promotions, repeated attempts, and bytes moved on each path. Fast-tier hits and fast-tier occupancy describe where accesses and capacity land. A page count alone underweights movement of huge pages and can overstate the apparent cost of successful shadow remaps.
+
+Loaded latency and memory bandwidth should be collected at the same time as the application measurements. This makes it possible to distinguish a link or controller bottleneck from costly page handling. Counter overhead needs its own number. It can include CPU utilization, sampling-induced interrupts, cache or memory traffic, and the metadata required to store per-page estimates. Fair comparisons account for the processor resources available to the application when a system reserves a measurement core.
+
+Interpretation improves if results are split into the behavior before migration, during convergence, and after the assignment stabilizes. A migration policy can improve steady-state throughput while hurting a program that keeps changing phases. Conversely, disabling migrations can initially help when thrashing would dominate, yet leave a long-running memory-bound application with a poor placement. Nomad's motivating examples show why both effects are worth measuring, and Colloid's convergence experiments show how quickly a useful split can change \cite{nomad,colloid}.
+
+\subsection{An Experiment that Separates the Decisions}
+A direct comparison could run the same applications on a machine with physical CXL memory and on an emulated configuration with similar idle latency. First, measure latency and sustainable bandwidth for reads, writes, and mixed request streams at varying levels of contention. Then hold the workload and page budget fixed and compare no migration, an activity-based policy, and policies that change one component at a time. Keeping the kernels, page sizes, initial placement, and CPU allocation aligned would make it easier to attribute differences to each mechanism.
+
+The workload matrix should include a stable working set that fits, a set that spills, and a phase change that switches active regions. Within those workloads, a dependent read stream and a streaming read workload isolate latency exposure. A write-heavy case tests the value of retained shadows. A sparse huge-page case tests whether finer placement repays its translation cost. Running a co-located workload with interference on one path tests the premise that the relative speed of the tiers changes under load.
+
+Component ablations can measure the return on a more detailed policy. With a fixed hotness ranking, vary headroom and migration cost to isolate allocation and copy effects. With the same movement mechanism, compare frequency and stall-based rankings to isolate which pages are selected. Finally, compare static and load-sensitive traffic management while holding the page ranking as constant as possible. These studies would make it easier to explain an observed gain than a single end-to-end comparison with several components changing at once.
+
+\section{Open Research Problems}
+\subsection{Measuring the Value of the Evicted Page}
+Most ranking signals are easier to collect for a page currently in the slow tier than for a page expected to suffer after it leaves the fast tier. PACT estimates currently exposed costs for sampled slow-tier pages. The eviction term in Equation~\eqref{eq:net} requires a counterfactual for the resident. A recently inactive page could become active in the next phase. A currently active resident could move out with little impact if its future traffic overlaps well. A practical method would need to infer the resident's likely slow-tier behavior from its fast-tier access pattern and the measured conditions of the two paths.
+
+One approach for evaluation would keep short histories of the same page's visits to both tiers and compare predictions against observed post-move stalls. Historical comparisons can be confounded by why a page was moved and by contemporaneous phase changes. Controlled moves on isolated regions could offer better ground truth but would impose perturbations of their own. Better methods for estimating the displacement cost would make admission decisions more reliable when the fast tier is almost always full.
+
+\subsection{Attribution under Concurrent Applications}
+When several applications use the same tier, a single total for stalls can hide whose work is delayed. If a scan generates most samples and a pointer chase generates the most visible waiting, proportional attribution can favor the scan. Per-core counters improve separation when applications are pinned, but runtime placement and thread scheduling can change. Shared libraries and common data structures can also be mapped by more than one application. A finer signal needs a way to match sample identity, application context, and page state with manageable overhead.
+
+The placement objective itself changes with multiple applications. Minimizing system-wide stall cycles may spend capacity on a throughput-oriented service and leave a smaller latency-sensitive service with a worse tail. Dynamic budgets based on service objectives could protect the latter but introduce feedback between scheduler and memory policy. Evaluation should report per-application performance alongside the aggregate and explain how the policy resolves competing claims on the same DRAM frames and link bandwidth.
+
+\subsection{Adapting across Page Sizes and Timescales}
+The systems make decisions at different timescales. TPP prepares for imminent allocations. Memtis refreshes thresholds from access samples and can change the granularity of placement. Colloid reacts to changing queueing. SoAR performs profiling before deployment, and PACT accumulates estimates across short sampling windows to rank migrations. A design that combines these ideas must coordinate them. A rapid latency controller can be reacting to the temporary load of a huge-page split while a slower residency controller treats the same event as a durable change in demand.
+
+One question is how to estimate the lifetime of a placement opportunity. A brief spike may be over by the time a page moves. A durable phase could pay for moving a large region early. Stable headroom, hysteresis in the ranking, and a cap on movement can reduce churn, while a cap set too low can delay a meaningful improvement. Application traces that contain both rapid transients and sustained phases would help identify when each response is useful. Tracking how much useful work accrues before a decision reverses would complement a count of reversals.
+
+\subsection{Moving from One Expander to Several}
+A two-tier model is sufficient for framing the studies, but extra devices and shared paths add choices. Two capacity nodes could provide similar idle latency and very different loaded behavior when traffic is uneven. A page demoted from local DRAM could go to either device, affecting the ability of other workloads to use those paths. There can also be useful placements that spread bandwidth-heavy data across several expansion nodes while preserving fast frames for latency-sensitive data.
+
+The architectural challenge is choosing which aspects of topology the OS must model. A per-tier latency signal is easy to interpret on one host with distinct paths. It can be misleading if several devices share a bottleneck or a load adjustment on one node alters another node's service. Evaluating placement across such a topology requires a map of shared resources and realistic concurrent traffic. Returning to the two-tier setup, this motivates describing the actual CXL port, device, and interference conditions for each experiment rather than assuming that a single slow-tier label implies a characteristic performance gap.
+
+\section{From Placement Signals to Deployment}
+\subsection{Latency Matching and Bandwidth Matching}
+The two Beyond Hotness platforms illustrate a concrete difficulty when transferring a policy from emulation. The remote NUMA configuration has reported unloaded latencies of 90 ns for local memory and 190 ns for remote memory, with peak bandwidths of 49 and 17 GB/s. On the physical CXL system, the corresponding latencies are 114 and 271 ns and the peak bandwidths are 218 and 26 GB/s \cite{beyond}. These are measurements on different hosts. The remote-to-local latency ratios are roughly two on each system, but the local-to-remote bandwidth ratios are roughly three and eight, respectively. An emulation calibrated using only a latency ratio could therefore reproduce the direction of a dependent-load slowdown and misrepresent the throughput cost of a scan.
+
+Consider a hypothetical placement where a stream would send 24 GB/s down either path if unconstrained. The stream would exceed the reported 17 GB/s remote peak of the emulated platform and use most of the reported 26 GB/s CXL peak on the physical platform. On either platform the outcome could change if a second stream runs concurrently, and the amount of remaining local bandwidth would differ materially across the two hosts. The peak bandwidth numbers bound the argument. They do not predict the achieved bandwidth of a specific stream, which also depends on the number of threads and outstanding requests, the access mix, and other users of the controllers. An experiment that changes the sharing or concurrency of a workload could change the placement preference despite matching its row in an idle-latency table.
+
+The situation can also arise within a single host when a background service becomes active. A controller can use a loaded-latency signal to notice a change in the relative paths, as Colloid does \cite{colloid}. Application-specific sensitivity helps decide where that change matters. For a dependent thread, exposed latency is central. For an otherwise overlapped stream approaching the bandwidth limit, sending more pages to that path can reduce completed bytes per second. The deployment implication is to evaluate the latency and bandwidth signals together and test whether they forecast distinct types of slowdown. Comparing the effect on exposed stall cycles and bytes completed helps determine which signal should dominate.
+
+\subsection{Checking Placement Predictions before Acting}
+A deployment could first score a sample of pages with the proposed ranking while leaving its existing allocation and migration policy active. Scores would be recorded alongside page size, residency, sampling coverage, recent changes in the workload, and whether the current policy would move each candidate. This provides a way to see whether the ranking reacts to busy periods without spending link bandwidth to test every predicted benefit. Since a recorded score has no causal outcome on its own, this stage checks coverage and cost. It can reveal, for example, that most recorded scores come from one thread or that a short control interval yields too few page samples after a workload phase change.
+
+A second stage could test carefully selected, repeatable placements on a host reserved for evaluation. Compare two placements of equal size and use the same allocation reserve for both. Hold the comparison long enough to measure post-migration behavior as well as transition cost, and repeat both orders to reduce the effect of time trends. A ranking that prefers the higher-scoring candidate should be judged by how often that choice helps and by the size of the gain or loss when it chooses incorrectly. Relative ordering is especially useful near the point where the DRAM budget is exhausted. Two obvious high-value pages that would both fit locally do little to validate a ranking used to admit one page in place of the other.
+
+Once a policy acts autonomously, it can start with a bounded movement budget and measure the performance cost of the decisions it makes. Counting both promotions and subsequent demotions over the same address range distinguishes useful rebalancing from repeated reversals. Recording whether a reversal occurred before the migration was expected to pay for itself adds context to that count. Nomad suggests recording whether a reversal required a physical copy \cite{nomad}. Memtis suggests recording its byte size and whether the page-size decision changed the translation footprint \cite{memtis}. Such counters describe the consequence of a mistaken decision in addition to its frequency.
+
+\subsection{Conditions That Can Falsify the Design Rationale}
+The proposed decision rule makes predictions that can be tested separately. First, with fixed path load, ample sampling, and two equal-size candidates, a stall-aware ranking should tend to favor the dependent-load region over a highly overlapped region when both create a comparable number of off-chip misses. A consistent benefit from promoting the overlapped region under these conditions would motivate revisiting the interpretation of the stall signal. If the difference arises only as the streaming demand approaches the tier's bandwidth limit, the experiment identifies where the latency-based estimate needs a throughput term. Both outcomes are more useful to the designer than a single average across the two demand levels.
+
+Second, keeping free local frames should reduce the time taken to serve bursts of new allocations locally, as motivated by TPP \cite{tpp}. The steady-state cost is that those frames could otherwise hold valuable data. A controlled test could keep the rate of allocation fixed and vary burst size, then vary the reuse of the currently resident data while keeping burst size fixed. A report should show how often allocations fall back to the slow tier and how throughput changes before and after each burst. If reserving frames merely displaces a similar volume of useful data and the allocator clears each burst quickly, the case for a larger reserve is weak on that workload.
+
+Third, retained shadow copies should help most when there are frequent demotions of pages whose shadows remain valid. A useful comparison changes the fraction of pages written after promotion while controlling their later reuse and the amount of DRAM pressure. It can then separate the savings from avoiding a copy from the cost of occupying capacity-tier space with duplicate data. If copies are avoided but application performance still degrades, measuring page-table activity and interference on the active path can show whether the savings were overwhelmed by a different bottleneck. An evaluation with only read-mostly data would leave the shadow's role under mixed read and write traffic unresolved.
+
+Finally, collect the cases in which two signals recommend different decisions. For example, a page's stall estimate might grow as its current path becomes congested, while the intended destination runs close to saturation. Its estimated present cost then rises at the same time as the expected improvement from changing paths falls. Logging these disagreements for later controlled replay would identify where additional sensing is valuable. It would also show whether two mechanisms appear redundant because they agree on a particular benchmark suite or because they truly encode the same decision across different working sets.
+
+\section{Conclusion}
+The surveyed systems lead to a concrete principle for CXL tiering. DRAM capacity should be assigned where it is most likely to reduce CPU waiting over the useful life of the placement, after accounting for the space consumed, the displaced data, migration work, and loaded traffic. TPP and Memtis show how the OS can make and use fast space. Nomad shows that moving a page can change meaningfully in cost even when the desired placement is the same. Colloid shows that congestion can change which path is faster. SoAR, ALTO, and PACT show why a latency improvement depends on what the processor can overlap and how accurately waiting can be attributed.
+
+Measurements from the papers support these specific lessons under different conditions. A convincing common evaluation would test the same placements under real CXL and emulated memory, report transition costs alongside steady-state results, and expose both per-application and system-wide effects. The largest remaining uncertainty is the pairwise comparison the OS must make when local memory is full: the expected benefit of bringing one page in and the expected harm of sending another out.
+
+\clearpage
+\begin{thebibliography}{00}
+\bibitem{tpp}
+H. Al Maruf, H. Wang, A. Dhanotia, J. Weiner, N. Agarwal, P. Bhattacharya, C. Petersen, M. Chowdhury, S. Kanaujia, and P. Chauhan, \textit{TPP: Transparent page placement for CXL-enabled tiered-memory}, in \emph{Proc. ASPLOS}, vol.~3, 2023, pp. 742--755, doi: \href{https://doi.org/10.1145/3582016.3582063}{10.1145/3582016.3582063}.
+
+\bibitem{memtis}
+T. Lee, S. K. Monga, C. Min, and Y. I. Eom, \textit{Memtis: Efficient memory tiering with dynamic page classification and page size determination}, in \emph{Proc. SOSP}, 2023, pp. 17--34, doi: \href{https://doi.org/10.1145/3600006.3613167}{10.1145/3600006.3613167}.
+
+\bibitem{nomad}
+L. Xiang, Z. Lin, W. Deng, H. Lu, J. Rao, Y. Yuan, and R. Wang, \textit{Nomad: Non-exclusive memory tiering via transactional page migration}, in \emph{Proc. OSDI}, 2024, pp. 19--35. \href{https://www.usenix.org/conference/osdi24/presentation/xiang}{USENIX proceedings}.
+
+\bibitem{colloid}
+M. Vuppalapati and R. Agarwal, \textit{Tiered memory management: Access latency is the key!} in \emph{Proc. SOSP}, 2024, pp. 79--94, doi: \href{https://doi.org/10.1145/3694715.3695968}{10.1145/3694715.3695968}.
+
+\bibitem{beyond}
+J. Liu, H. Hadian, H. Xu, and H. Li, \textit{Tiered memory management beyond hotness}, in \emph{Proc. OSDI}, 2025, pp. 731--747. \href{https://www.usenix.org/conference/osdi25/presentation/liu}{USENIX proceedings}.
+
+\bibitem{pact}
+H. Hadian, J. Liu, H. Xu, H. Idden, and H. Li, \textit{PACT: A criticality-first design for tiered memory}, in \emph{Proc. ASPLOS}, vol.~2, 2026, pp. 1366--1381, doi: \href{https://doi.org/10.1145/3779212.3790198}{10.1145/3779212.3790198}.
+\end{thebibliography}
+\end{document}
