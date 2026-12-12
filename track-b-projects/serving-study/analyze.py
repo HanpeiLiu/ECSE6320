@@ -127,7 +127,7 @@ def summarize(source, case, config, workload):
         "decode_tokens_s": total_tokens * 1e9 / span,
         "resume_peak_per_10ms": max(resumed.values(), default=0),
         "tool_wait_mean_ms": sum(waits) / len(waits) / NS_PER_MS,
-        "tool_wait_sd_ms": pstdev(waits) / NS_PER_MS,
+        "tool_wait_sd_ms": round(pstdev(waits) / NS_PER_MS, 6),
         "verified_transfers": len(completed),
         "hbm_prefix_hit_pct": 100 * sum(int(row["npu_cache_hit_tokens"]) for row in requests)
                               / sum(int(row["input"]) for row in requests),

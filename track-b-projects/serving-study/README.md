@@ -1,37 +1,48 @@
-# Track B: LLMServingSim 2.0 Study
+# Reproduce the LLMServingSim 2.0 Study
 
-The [report](REPORT.md) presents the closed-loop agent serving experiment. The [proposal](PROPOSAL.md) defines the research question, comparison, and metrics. The parent directory also contains the earlier open-loop FIFO study.
+Run commands from the ECSE6320 repository root. The [report](REPORT.md) describes the architecture, baselines, results, and model limits.
 
-## Native deployment
+## Verify the published data
 
-The verified deployment uses x86-64 Linux, GCC 11.5, Python 3.12.16, CMake 4.5.1, Protobuf 3.21.12 for the backend, and the bundled RTX PRO 6000 profile for Llama-3.1-8B. The setup needs Git, a C++17 compiler, zlib development headers, and Python 3 with venv support. Internet access is used to fetch the pinned upstream, submodules, and dependencies.
-
-From the ECSE6320 workspace root:
+This path extracts the supplied event logs, checks transfer conservation and timing, and rebuilds the metrics with stock Python 3.9 or newer.
 
 ```bash
-bash track-b-projects/serving-study/setup.sh
-.llmservingsim/venv/bin/python track-b-projects/serving-study/study.py \
-    --output .llmservingsim/reproduced-study --jobs 8
-.llmservingsim/venv/bin/python track-b-projects/serving-study/analyze.py \
-    .llmservingsim/reproduced-study .llmservingsim/reproduced-results
-.llmservingsim/venv/bin/python track-b-projects/serving-study/plot.py \
-    .llmservingsim/reproduced-results
+study=track-b-projects/serving-study
+work=$(mktemp -d)
+for archive in "$study"/results/raw_*.zip; do
+    python3 -m zipfile -e "$archive" "$work/raw"
+done
+python3 "$study/analyze.py" "$work/raw" "$work/check"
+cmp "$study/results/summary.csv" "$work/check/summary.csv"
+cmp "$study/results/queue_timeline.csv" "$work/check/queue_timeline.csv"
 ```
 
-The run directory must be new. Add `--pilot` to run the eight-case smoke grid. The full grid includes 96 runs. The setup pins [upstream revision d6f3a69](https://github.com/casys-kaist/LLMServingSim/commit/d6f3a690a763fe5eaa01948f2b9bd72fa5db14e5) and its submodules. Its patches provide fixed session-to-replica placement, optional memory issue and completion logs, and process-local memory configuration files. The C++ code uses ASTRA-Sim's analytical memory and network backend. The model uses pre-profiled operator tables. [Upstream quickstart](https://llmservingsim.ai/docs/getting-started/quickstart)
+Expected output includes `Verified 96 runs, 17,136 calls, and 85,058 matched memory transfers.` Both `cmp` commands succeed silently.
 
-## Deliverables
+## Rerun all 96 simulations
 
-| Requirement | Location |
-|---|---|
-| Proposal and related work | [PROPOSAL.md](PROPOSAL.md), [REPORT.md](REPORT.md) |
-| Trace provenance, assumptions, and controlled concurrency | Seeded generator, 1–128 sessions, and workload parameters. [study.py](study.py) · [config.json](config.json) · [Method](REPORT.md#method) |
-| Memory replay, timing, and conservation | Reproducible ASTRA-Sim patches and validator matching independent issue and completion records. [patches](patches) · [analyze.py](analyze.py) · [Verification](REPORT.md#verification-and-limitations) |
-| Simple baseline and negative control | Staggered synthetic starts, all-HBM architecture control, and single-session phase invariant. [Method](REPORT.md#method) · [Verification](REPORT.md#verification-and-limitations) |
-| Metrics and plots | Per-tier traffic and read share, bandwidth utilization, outstanding transfers, locality, bursts, and p50/p95/p99. [summary.csv](results/summary.csv) · [figures](results/figures) |
-| Trace and bandwidth sensitivity | Startup windows, equal-mean tool-wait distributions, and CXL bandwidth. [Results](REPORT.md#results) · [trace sensitivity figure](results/figures/trace_sensitivity.png) |
-| Deployment and reproducibility | [setup.sh](setup.sh) · [requirements.txt](requirements.txt) · [plot.py](plot.py) |
-| Complete request, device-event, and batch logs | [HBM](results/raw_hbm.zip), [CXL 32 GB/s](results/raw_cxl32.zip), [CXL 64 GB/s](results/raw_cxl64.zip), [CXL 128 GB/s](results/raw_cxl128.zip) |
-| AI use | [Disclosure](../AI_USE.md) |
+The native build requires x86-64 Linux, Git, a C++17 compiler, zlib development headers, Python 3 with `venv`, and internet access. The setup pins [LLMServingSim d6f3a69](https://github.com/casys-kaist/LLMServingSim/commit/d6f3a690a763fe5eaa01948f2b9bd72fa5db14e5) and its submodules, applies the study patches, provisions Python 3.12.16 and Protobuf 3.21.12, and builds ASTRA-Sim. The run uses the bundled GPU profile.
 
-The raw archives use identical work-unit paths so they can be extracted into one directory and passed to `analyze.py`. Each archive covers one architecture. Shared inputs and case manifests have identical content across archives. A request row is one LLM invocation. Each explicit ASTRA-Sim memory transfer has an issue row and a completion row. HBM KV rows report logical tensor bytes from scheduled batches.
+```bash
+study=track-b-projects/serving-study
+mkdir -p .llmservingsim
+work=$(mktemp -d "$PWD/.llmservingsim/reproduce.XXXXXX")
+bash "$study/setup.sh" "$work"
+python="$work/venv/bin/python"
+"$python" "$study/study.py" --deployment "$work" --output "$work/runs" --jobs 8
+"$python" "$study/analyze.py" "$work/runs" "$work/results"
+"$python" "$study/plot.py" "$work/results"
+cmp "$study/results/summary.csv" "$work/results/summary.csv"
+cmp "$study/results/queue_timeline.csv" "$work/results/queue_timeline.csv"
+```
+
+The generated figures are in `$work/results/figures/`. Reduce `--jobs` on hosts with fewer cores or less memory. For an eight-run smoke test, add `--pilot` to `study.py` and run the analyzer on that output.
+
+## Data and code
+
+- [Proposal](PROPOSAL.md) · [Experiment settings](config.json) · [Simulator patches](patches) · [Python dependencies](requirements.txt)
+- [Run metrics](results/summary.csv) · [Queue timeline](results/queue_timeline.csv) · [Figures](results/figures)
+- Raw logs for [HBM](results/raw_hbm.zip), [CXL 32 GB/s](results/raw_cxl32.zip), [CXL 64 GB/s](results/raw_cxl64.zip), and [CXL 128 GB/s](results/raw_cxl128.zip)
+- [AI use disclosure](../AI_USE.md)
+
+The archives contain workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. The metric definitions and validation checks are in the [method](REPORT.md#method) and [verification](REPORT.md#verification-and-limitations) sections.

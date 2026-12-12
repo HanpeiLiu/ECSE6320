@@ -4,13 +4,13 @@ ECSE 4320/6320 Advanced Computer Systems · Track B, Topic 1
 
 ## Abstract
 
-We extend LLMServingSim 2.0 to study closed-loop tool-using agent sessions on two GPU replicas with private local memory and optional shared CXL memory. The experiment includes 96 runs and 17,136 LLM invocations, with up to 128 sessions. At 64 sessions and 64 GB/s of CXL bandwidth, cohort startup increased median per-run LLM call p99 from 726.3 ms to 785.7 ms. CXL transfer p99 moved from 21.45 ms to 22.20 ms. At the same concurrency, widening the startup window had a nonmonotonic effect on call p99, while increasing CXL bandwidth from 32 to 128 GB/s reduced cohort transfer p99 from 43.15 ms to 10.23 ms.
+We use LLMServingSim 2.0 to ask how closely timed agent starts affect tail latency when two GPU replicas share CXL memory. Across 96 runs with up to 128 sessions, the 64-session cohort at 64 GB/s increased median LLM call p99 from 726.3 to 785.7 ms. The startup gap was also present with all weights in HBM. CXL bandwidth had a larger effect on transfer p99 than the tested arrival patterns.
 
 ## Related work
 
-Agentic workloads repeatedly invoke LLMs, wait for tools, and carry KV state across turns. Prior workload studies document variation in state and tool behavior across sessions. That variation motivates testing whether initially aligned arrivals persist after tool calls and whether the remaining alignment is visible in a shared CXL queue. This study quantifies both effects with matched token sequences and controlled startup windows. [Yuan et al., Agentic AI Workload Characteristics](https://arxiv.org/abs/2605.26297) · [Chang et al., From LLM Inference to Agentic Workloads](https://arxiv.org/abs/2608.15127)
+Prior studies document variation in tool waits and persistent state across agent sessions. We test whether initially aligned arrivals persist across later tool calls and affect contention on shared CXL memory. [Yuan et al., Agentic AI Workload Characteristics](https://arxiv.org/abs/2605.26297) · [Chang et al., From LLM Inference to Agentic Workloads](https://arxiv.org/abs/2608.15127)
 
-The base simulator, LLMServingSim 2.0, uses profiled operator timings, continuous batching, and ASTRA-Sim for system-level modeling. Its authors compare simulations with measured vLLM deployments. Our study uses its bundled RTX PRO 6000 Llama-3.1-8B profile and adds a separate workload, architecture, and trace instrumentation. [Cho et al., ISPASS 2026](https://arxiv.org/abs/2602.23036) · [Upstream CXL model](https://llmservingsim.ai/docs/examples/memory-tiers/cxl-memory)
+LLMServingSim 2.0 combines profiled operator timings and continuous batching with ASTRA-Sim. Its authors compare simulations with measured vLLM deployments. We extend the simulator with matched session traces, fixed session-to-replica placement, and per-transfer instrumentation. [Cho et al., ISPASS 2026](https://arxiv.org/abs/2602.23036) · [Upstream CXL model](https://llmservingsim.ai/docs/examples/memory-tiers/cxl-memory)
 
 ## Architecture
 
@@ -27,19 +27,27 @@ flowchart LR
   G1 --- D
 ```
 
-One host runs two independent RTX PRO 6000 model instances, each with a TP1 Llama-3.1-8B replica, 96 GiB of modeled local accelerator memory, and a nominal local bandwidth of 1,597 GB/s. Host memory is configured at 256 GiB and 256 GB/s. The **HBM-resident** hardware control keeps every weight local. The **CXL** configuration sends weights from decoder blocks 0 and 1 to one shared 64 GiB memory device with per-transfer latency of 250 ns and capacity of 32, 64, or 128 GB/s. Both configurations keep active KV on the GPU. This topology is a modeled design point. GPU execution uses the bundled profiles and CXL service uses ASTRA-Sim's analytical device queue.
+One host runs two independently batched Llama-3.1-8B replicas, each on a profiled RTX PRO 6000 with 96 GiB of local memory and 1,597 GB/s nominal bandwidth. Host DRAM has 256 GiB and 256 GB/s. The **HBM-resident** control keeps all weights local. The **CXL** configuration puts decoder blocks 0 and 1 on a shared 64 GiB device with a 250 ns base latency and 32, 64, or 128 GB/s of bandwidth. Active KV stays in HBM in both configurations. CXL service uses ASTRA-Sim's analytical queue.
 
-The memory patch records each explicit ASTRA-Sim transfer on issue and again on completion. The event traces include rank, tier, read/write direction, bytes, and timing. The scheduler emits logical HBM KV read and write volumes per batch. Logical read volume counts previously computed KV history once per scheduled query group. Logical write volume counts new KV entries. These estimates describe tensor demand at the scheduler boundary. GPU operator timing comes from upstream profiles. The host and CXL event logs supply explicit transfer timing and bandwidth demand.
+The patches record explicit host and CXL transfers on issue and completion, with rank, tier, direction, bytes, and timestamps. The HBM KV counters record logical demand. A read counts each scheduled query group's existing KV history once, and a write counts its new KV entries.
 
 ## Method
 
-Sessions contain four LLM turns. A seeded generator draws 256–512 initial prompt tokens, 32–96 tool-result tokens between calls, 4–8 generated tokens per call, and 50–125 ms of tool delays. Token IDs preserve each session's prefix across turns. Sessions are assigned to the two replicas by session index. Both patterns keep all token IDs, output lengths, tool delays, and instance assignments fixed. The cohort pattern spreads first arrivals within 1 ms. The staggered baseline uses 120 ms. The 1-session control uses one common start time. Later arrivals equal the observed predecessor completion plus its tool delay, so realized transfer volume and completion window can differ between the patterns as batching changes. [Upstream session semantics](https://llmservingsim.ai/docs/workloads/jsonl-format#agentic-format)
+Each synthetic session has four LLM turns. Seeded draws give 256–512 initial prompt tokens, 32–96 tool-result tokens between calls, 4–8 generated tokens per call, and waits of 50–125 ms. Token IDs preserve prefix reuse, and session index fixes replica assignment. Paired runs reuse the same traces and spread the first arrivals within **1 ms** (cohort) or **120 ms** (staggered baseline). The single-session control uses a common start. Each later call arrives at the previous call's completion plus the tool wait. Batching can therefore change transfer volume and the duration of the observation window. [Upstream session semantics](https://llmservingsim.ai/docs/workloads/jsonl-format#agentic-format)
 
-We run 1, 4, 16, 64, and 128 sessions in both architectures using three paired seeds. The shared CXL main grid uses 64 GB/s. The bandwidth sensitivity adds 32 and 128 GB/s at 16 and 64 sessions. The trace sensitivity adds 30 ms and 60 ms startup windows at 64 sessions and 64 GB/s. At the 1 ms and 120 ms endpoints of that same configuration, an equalized profile redistributes each seed's total tool-wait time uniformly over its nonterminal calls, to within 1 ns per call. The total wait time, token sequences, and replica assignments are preserved. These 12 extra runs bring the experiment to 96.
+| Experiment | Design | Runs |
+|---|---|---:|
+| Main | 1, 4, 16, 64, and 128 sessions. HBM-resident or 64 GB/s CXL. Both startup patterns and three seeds. | 60 |
+| Bandwidth sensitivity | 16 and 64 sessions. Additional CXL bandwidths of 32 and 128 GB/s. Both startup patterns and three seeds. | 24 |
+| Trace sensitivity | 64 sessions and 64 GB/s CXL. Additional 30 and 60 ms windows, plus equalized tool waits at the 1 and 120 ms endpoints. Three seeds. | 12 |
 
-The p50/p95/p99 fields use nearest ranks within each run. Figure lines show medians across seeds, and bands or bars show the seed range. The measurement window spans first arrival to last invocation completion. Bandwidth utilization is delivered bytes divided by window length and nominal bandwidth. Device busy time uses the fraction of the window occupied by transfer service, including modeled fixed latency. Memory transfer latency covers issue to completion. A request is outstanding from issue to completion, and waiting from issue to service start. The summary reports read shares by bytes, per-tier traffic, 1 ms peak CXL arrival rate, 10 ms peak post-tool resumes, and HBM prompt prefix hits as the locality metric. CXL transfer percentiles are blank for the HBM-resident control.
+The equalized profile redistributes the same total wait time across nonterminal calls to within 1 ns per call. Token sequences and placement stay fixed.
+
+**Metrics.** The run window spans first arrival to last completion. Decode throughput is generated tokens per second, and bandwidth utilization is delivered bytes per second divided by nominal bandwidth. Busy time includes fixed device latency. Transfers wait from issue to service start and remain outstanding through completion. The summary includes tier traffic and read shares, 1 ms CXL arrival peaks, 10 ms post-tool resume peaks, and HBM prompt prefix hit rate. Percentiles use nearest ranks within each run. Figures show medians and ranges across seeds. The HBM-resident control leaves CXL transfer percentiles blank.
 
 ## Results
+
+### Session startup
 
 ![Serving p99 by concurrency and topology](results/figures/serving_tail.png)
 
@@ -55,6 +63,8 @@ The p50/p95/p99 fields use nearest ranks within each run. Figure lines show medi
 | 128 | CXL 64 GB/s | 1,330.50 | 1,429.91 | 20.34 | 20.79 |
 
 At 64 sessions, the cohort increases call p99 by 13.5% in the HBM-resident system and by 8.2% with shared CXL, comparing the displayed medians. The effect therefore appears even when every weight is local. With CXL, transfer p99 rises by about 3.5% and median device busy time is 68.1% in the cohort versus 68.9% in the staggered runs. Later arrivals partly lose the initial alignment. The median peak number of post-tool resumes in a 10 ms bin is 7 for the cohort and 8 for the staggered pattern at this design point.
+
+### Memory traffic and bandwidth
 
 For 64-session CXL cohorts at 64 GB/s, median call p50/p95/p99 is 266.44/724.04/785.67 ms. Median CXL transfer p50/p95/p99 is 7.60/16.52/22.20 ms. The HBM prefix hit share is 69.4% of prompt tokens.
 
@@ -76,6 +86,8 @@ At 64 sessions, cohort transfer p99 falls from 43.15 to 22.20 to 10.23 ms as CXL
 
 *Figure 3. Both groups share the same CXL device. The plot shows exact queue changes for seed 17 with 64 sessions and 64 GB/s of CXL bandwidth.*
 
+### Trace sensitivity
+
 ![Startup window and tool wait sensitivity](results/figures/trace_sensitivity.png)
 
 *Figure 4. Initial arrival spread and tool-wait variability affect different parts of the trace. Each point is a three-seed median, with minimum and maximum shown.*
@@ -84,8 +96,8 @@ At 64 sessions and 64 GB/s, the 1, 30, 60, and 120 ms startup windows yield call
 
 ## Verification and limitations
 
-The stock upstream quickstart completed two bundled requests on the native installation. The study checks each invocation's identity, tokens, instance, and closed-loop release time against its input. Separate issue and completion streams match by rank, iteration, node, tier, device, operation, size, and arrival for all 85,058 explicit memory transfers. This check conserves transfers and bytes by tier and direction. For CXL, the validator independently checks configured service time and nonoverlapping service on the shared device. The HBM-resident runs produce zero CXL events. All single-session pairs match while changing only the pattern label. Adding the issue recorder preserved the previous 84 runs' request, completion, and KV logs byte for byte. Two complete 96-run executions produced byte-identical summaries, timelines, and raw archives.
+The [validator](analyze.py) matches all 17,136 invocations to their input tokens, replica, and closed-loop release time. It matches all 85,058 explicit transfers and their bytes across issue and completion logs. It also checks CXL service times and nonoverlapping device service. HBM-resident runs produce zero CXL transfers, and single-session pairs give identical results. A clean installation reran all 96 cases and reproduced the metrics, timeline, and raw archives byte for byte. [Reproduction commands](README.md)
 
-An initial run exposed a shared temporary file in the upstream analytical backend's memory configuration loader. Each simulation now uses process-specific files beside its own generated configuration. The reported experiments were regenerated with that fix, and their per-transfer timing checks confirm each run used its intended memory parameters.
+An early parallel run exposed a shared temporary memory configuration in the upstream backend. The patch isolates that configuration per process. Validated transfer service times confirm that each run uses its intended parameters.
 
-The timings describe a profile-driven simulation and analytical CXL model. HBM KV figures are logical demand at scheduled-query-group granularity. Physical HBM traffic and controller timing would require different instrumentation. CXL transfers here stream weights for a fixed pair of decoder blocks. The trace sensitivity applies to the selected 64-session configuration and three seeds. Token lengths and tool delays are seeded synthetic inputs. Follow-up work could test public agent traces, compare CXL placement policies, and calibrate the shared tier against hardware measurements.
+The findings apply to synthetic sessions, profiled GPU timing, logical HBM KV demand, and analytical CXL transfers for two fixed decoder blocks. Trace sensitivity covers one 64-session configuration across three seeds. Public agent traces and measured CXL timing would test how well the results transfer to deployment scenarios.

@@ -59,3 +59,19 @@ The hand-calculated validation checks transfers with simultaneous arrivals, prop
 The fixed 30 ms periods and strong phase alignment are controlled stress inputs. The raw arrival rate depends on the 50 µs issue span and 250 µs measurement bin. The prefix scan and aggregated transfer chunks are modeling choices. Shared weights, prefill, batching, cache reuse inside the attention kernel, finite in-flight credits, compute backpressure, and address-dependent DRAM behavior are outside the model. A real serving stack can reshape the offered traffic through these mechanisms. The measured delays apply to modeled memory requests. Tool duration and token or job latency require a model that feeds completion back into future arrivals.
 
 The immediate follow-up is to measure resume-gap distributions from a public agent trace and compare open-loop replay with a feedback model that gates the next decode token on prior memory completion. That would test how much of the large p99 gap survives a realistic arrival process and finite in-flight demand.
+
+## Reproduce the FIFO study
+
+Run from the repository root with Python 3.9 or newer. Use a fresh output directory.
+
+```bash
+cd track-b-projects
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python validate.py --results results
+.venv/bin/python run.py --output reproduced
+.venv/bin/python validate.py --results reproduced
+.venv/bin/python plot.py reproduced
+```
+
+[Proposal](PROPOSAL.md) · [Model](model.py) · [Configuration](config/experiment.json) · [Per-tier metrics](results/runs.csv) · [Reference logs](results)
