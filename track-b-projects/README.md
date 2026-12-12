@@ -2,13 +2,15 @@
 
 ECSE 4320/6320 Track B, Topic 1. This LLMServingSim 2.0 study tests how session startup timing and shared CXL bandwidth affect tail latency across 96 runs.
 
-[Report](REPORT.md) · [Proposal](PROPOSAL.md) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
+[Report source](temp/report.tex) · [Proposal source](temp/proposal.tex) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
 
-Run the commands below from the ECSE6320 repository root.
+## Compile in Overleaf
+
+Upload the contents of [`temp/`](temp/) to a blank Overleaf project, keeping the `figures/` folder. Set the compiler to pdfLaTeX and choose `proposal.tex` or `report.tex` as the main document. The two proposal diagrams also have editable draw.io sources in `figures/`.
 
 ## Verify the published data
 
-This path extracts the supplied event logs, checks transfer conservation and timing, and rebuilds the metrics with stock Python 3.9 or newer.
+Run the commands from the ECSE6320 repository root. They extract the event logs, check transfer conservation and timing, and rebuild the metrics with stock Python 3.9 or newer.
 
 ```bash
 study=track-b-projects
@@ -46,4 +48,4 @@ The generated figures are in `$work/results/figures/`. Reduce `--jobs` on hosts 
 - [Run metrics](results/summary.csv) · [Queue timeline](results/queue_timeline.csv) · [Figures](results/figures)
 - [Raw inputs and logs for all 96 runs](results/raw_data.zip)
 
-The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the report for [metric definitions](REPORT.md#method) and [validation checks](REPORT.md#verification-and-limitations).
+The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the Method and Verification sections of the [report](temp/report.tex) for metric definitions and validation checks.

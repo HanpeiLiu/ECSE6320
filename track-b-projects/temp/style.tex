@@ -1,0 +1,34 @@
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[letterpaper,margin=0.92in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+
+\definecolor{inkblue}{HTML}{203D50}
+\definecolor{ruleblue}{HTML}{748F9D}
+\hypersetup{colorlinks=true,linkcolor=inkblue,citecolor=inkblue,urlcolor=inkblue,
+  pdfauthor={Hanpei Liu}}
+\graphicspath{{figures/}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.5pt}
+\linespread{1.10}
+\raggedbottom
+\titleformat{\section}{\large\sffamily\bfseries\color{inkblue}}{\thesection}{0.65em}{}
+\titleformat{\subsection}{\normalsize\sffamily\bfseries\color{inkblue}}{\thesubsection}{0.65em}{}
+\titlespacing*{\section}{0pt}{15pt plus 3pt minus 2pt}{4pt}
+\titlespacing*{\subsection}{0pt}{11pt plus 2pt minus 2pt}{3pt}
+\captionsetup{font=small,labelfont=bf,skip=7pt}
+\setlist{leftmargin=*,itemsep=3pt,topsep=4pt}
+\setlength{\textfloatsep}{12pt plus 3pt minus 2pt}
+\setlength{\intextsep}{10pt plus 3pt minus 2pt}
+\renewcommand{\bibsection}{\section{References}}
+\setlength{\bibsep}{7pt}
