@@ -2,7 +2,7 @@
 
 ECSE 4320/6320 Track B, Topic 1. This LLMServingSim 2.0 study tests how session startup timing and shared CXL bandwidth affect tail latency across 96 runs.
 
-[Report](docs/REPORT.md) · [Proposal](docs/PROPOSAL.md) · [Figures](results/figures) · [AI use disclosure](docs/AI_USE.md)
+[Report](REPORT.md) · [Proposal](PROPOSAL.md) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
 
 Run the commands below from the ECSE6320 repository root.
 
@@ -46,4 +46,4 @@ The generated figures are in `$work/results/figures/`. Reduce `--jobs` on hosts 
 - [Run metrics](results/summary.csv) · [Queue timeline](results/queue_timeline.csv) · [Figures](results/figures)
 - [Raw inputs and logs for all 96 runs](results/raw_data.zip)
 
-The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the report for [metric definitions](docs/REPORT.md#method) and [validation checks](docs/REPORT.md#verification-and-limitations).
+The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the report for [metric definitions](REPORT.md#method) and [validation checks](REPORT.md#verification-and-limitations).

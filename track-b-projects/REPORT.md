@@ -49,7 +49,7 @@ The equalized profile redistributes the same total wait time across nonterminal 
 
 ### Session startup
 
-![Serving p99 by concurrency and topology](../results/figures/serving_tail.png)
+![Serving p99 by concurrency and topology](results/figures/serving_tail.png)
 
 *Figure 1. Call p99 includes scheduling and generation, measured within an LLM invocation. Session p99 additionally includes waits between invocations and is recorded in the results table.*
 
@@ -76,19 +76,19 @@ For 64-session CXL cohorts at 64 GB/s, median call p50/p95/p99 is 266.44/724.04/
 
 The shared CXL device has a median peak of 22 outstanding transfers, including up to 21 waiting transfers. Host DRAM has a median peak of one outstanding transfer. The 1 ms CXL peak arrival rate counts tensors made eligible in that interval and can exceed the link's service rate.
 
-![Transfer p99 and bandwidth utilization by CXL bandwidth](../results/figures/cxl_sensitivity.png)
+![Transfer p99 and bandwidth utilization by CXL bandwidth](results/figures/cxl_sensitivity.png)
 
 *Figure 2. At 64 sessions, increasing CXL bandwidth reduces transfer p99 and the fraction of nominal bandwidth used.*
 
-At 64 sessions, cohort transfer p99 falls from 43.15 to 22.20 to 10.23 ms as CXL capacity increases from 32 to 64 to 128 GB/s. Cohort call p99 falls from 1,045.26 to 785.67 to 689.63 ms. At the highest bandwidth, median CXL transfer p99 is slightly lower for the cohort than for the staggered workload, even though call p99 remains higher. The device queue alone does not determine the serving tail. The full [summary](../results/summary.csv) also reports throughput, tier bytes, all percentiles, and locality and arrival statistics.
+At 64 sessions, cohort transfer p99 falls from 43.15 to 22.20 to 10.23 ms as CXL capacity increases from 32 to 64 to 128 GB/s. Cohort call p99 falls from 1,045.26 to 785.67 to 689.63 ms. At the highest bandwidth, median CXL transfer p99 is slightly lower for the cohort than for the staggered workload, even though call p99 remains higher. The device queue alone does not determine the serving tail. The full [summary](results/summary.csv) also reports throughput, tier bytes, all percentiles, and locality and arrival statistics.
 
-![CXL queue over the first 400 ms](../results/figures/cxl_queue.png)
+![CXL queue over the first 400 ms](results/figures/cxl_queue.png)
 
 *Figure 3. Both groups share the same CXL device. The plot shows exact queue changes for seed 17 with 64 sessions and 64 GB/s of CXL bandwidth.*
 
 ### Trace sensitivity
 
-![Startup window and tool wait sensitivity](../results/figures/trace_sensitivity.png)
+![Startup window and tool wait sensitivity](results/figures/trace_sensitivity.png)
 
 *Figure 4. Initial arrival spread and tool-wait variability affect different parts of the trace. Each point is a three-seed median, with minimum and maximum shown.*
 
@@ -96,7 +96,7 @@ At 64 sessions and 64 GB/s, the 1, 30, 60, and 120 ms startup windows yield call
 
 ## Verification and limitations
 
-The [validator](../scripts/analyze.py) matches all 17,136 invocations to their input tokens, replica, and closed-loop release time. It matches all 85,058 explicit transfers and their bytes across issue and completion logs. It also checks CXL service times and nonoverlapping device service. HBM-resident runs produce zero CXL transfers, and single-session pairs give identical results. A clean installation reran all 96 cases and reproduced the metrics, timeline, and raw logs byte for byte. [Reproduction commands](../README.md)
+The [validator](scripts/analyze.py) matches all 17,136 invocations to their input tokens, replica, and closed-loop release time. It matches all 85,058 explicit transfers and their bytes across issue and completion logs. It also checks CXL service times and nonoverlapping device service. HBM-resident runs produce zero CXL transfers, and single-session pairs give identical results. A clean installation reran all 96 cases and reproduced the metrics, timeline, and raw logs byte for byte. [Reproduction commands](README.md)
 
 An early parallel run exposed a shared temporary memory configuration in the upstream backend. The patch isolates that configuration per process. Validated transfer service times confirm that each run uses its intended parameters.
 
