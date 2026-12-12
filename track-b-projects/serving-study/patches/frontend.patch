@@ -1,0 +1,143 @@
+diff --git a/serving/core/router.py b/serving/core/router.py
+index 4185666..2a8dacf 100644
+--- a/serving/core/router.py
++++ b/serving/core/router.py
+@@ -160,12 +160,18 @@ class Router:
+         base_id = self._next_request_id
+         self._next_request_id += len(sub_reqs)
+         arrival_ns = int(row['arrival_time_ns'])
++        instance_slot = row.get('instance_slot')
++        if instance_slot is not None and (
++            type(instance_slot) is not int or not 0 <= instance_slot < len(self.prefill_schedulers)
++        ):
++            raise ValueError(f"Invalid instance_slot for session {session_id}: {instance_slot}")
+ 
+         # Store session state for dependency chain
+         self._deferred_sessions[session_id] = {
+             'sub_requests': sub_reqs,
+             'next_index': 1,  # index 0 is being queued now
+             'id_base': base_id,
++            'instance_slot': instance_slot,
+         }
+ 
+         # Queue the first sub-request
+@@ -177,6 +183,7 @@ class Router:
+             'arrival_time_ns': arrival_ns,
+             'session_id': session_id,
+             'sub_request_index': 0,
++            'instance_slot': instance_slot,
+         }
+         if enable_prefix_caching:
+             req_data['input_hash_ids'] = first.get('input_tok_ids', [])
+@@ -198,22 +205,26 @@ class Router:
+             if req_data['arrival_time_ns'] > current_time_ns:
+                 break
+ 
+-            instance_id = self._select_instance(self.prefill_schedulers, "prefill")
++            instance_id = req_data.get('instance_slot')
++            if instance_id is None:
++                instance_id = self._select_instance(self.prefill_schedulers, "prefill")
+             sched = self.prefill_schedulers[instance_id]
+ 
++            session = req_data.get('session_id')
++            turn = req_data.get('sub_request_index')
+             if sched.enable_prefix_caching:
+                 sched.add_request([
+                     req_data['index'], sched.model,
+                     req_data['input_toks'], req_data['output_toks'],
+                     req_data['arrival_time_ns'], sched.instance_id,
+                     req_data.get('input_hash_ids', []), req_data.get('output_hash_ids', []),
+-                ], is_init=self._is_init)
++                ], is_init=self._is_init, session_id=session, sub_request_index=turn)
+             else:
+                 sched.add_request([
+                     req_data['index'], sched.model,
+                     req_data['input_toks'], req_data['output_toks'],
+                     req_data['arrival_time_ns'], sched.instance_id,
+-                ], is_init=self._is_init)
++                ], is_init=self._is_init, session_id=session, sub_request_index=turn)
+ 
+             self._pending_idx += 1
+             routed += 1
+@@ -267,6 +278,7 @@ class Router:
+                 'arrival_time_ns': release_time_ns,
+                 'session_id': session_id,
+                 'sub_request_index': next_idx,
++                'instance_slot': session['instance_slot'],
+             }
+             if self._enable_prefix_caching:
+                 req_data['input_hash_ids'] = next_sub.get('input_tok_ids', [])
+diff --git a/serving/core/scheduler.py b/serving/core/scheduler.py
+index 83a5178..f415912 100755
+--- a/serving/core/scheduler.py
++++ b/serving/core/scheduler.py
+@@ -614,6 +614,16 @@ class Scheduler:
+         # Written down to a victim tier off the critical path, so it carries no
+         # latency -- but the bytes still cost DRAM energy.
+         batch.write_through = write_through_bytes
++        kv_events = os.environ.get("TRACKB_KV_EVENTS")
++        if kv_events:
++            with open(kv_events, "a", newline="") as file:
++                writer = csv.writer(file)
++                if file.tell() == 0:
++                    writer.writerow(["instance", "batch", "time_ns", "rank_kv_read_bytes",
++                                     "rank_kv_write_bytes", "requests"])
++                writer.writerow([self.instance_id, batch.batch_id, current,
++                                 self.memory.get_kv(sum(k_list)), self.memory.get_kv(sum(q_list)),
++                                 len(scheduled)])
+         self.inflight.append(batch)
+         self.logger.info("Scheduling new batch #%d to NPU[%d]", batch.batch_id, sys)
+         return batch
+@@ -797,8 +807,10 @@ class Scheduler:
+         self.batch_ids += 1
+         return self.batch_ids
+ 
+-    def add_request(self, req, is_init=True):
++    def add_request(self, req, is_init=True, *, session_id=None, sub_request_index=None):
+         new_req = Request(*(req), is_init=is_init)
++        new_req.session_id = session_id
++        new_req.sub_request_index = sub_request_index
+         # Arrival order, which phase B relies on to stop at the first request
+         # that has not arrived yet. Dynamically released agentic sub-requests
+         # arrive mid-run, hence insort rather than append.
+@@ -919,19 +931,23 @@ class Scheduler:
+         if output_dir:
+             os.makedirs(output_dir, exist_ok=True)
+         mode = 'a' if is_append else 'w'
++        track_b_output = bool(os.environ.get("TRACKB_MEMORY_EVENTS"))
+         with open(output_file, mode=mode, newline='') as file:
+             # Initialize the CSV writer
+             writer = csv.writer(file)
+             
+             # Write the column headers
+             if not is_append:
+-                writer.writerow(['instance id', 'request id', 'model', 'input', 'output', 
+-                                'arrival', 'end_time', 'latency', 
+-                                'queuing_delay', 'TTFT', 'TPOT', 'ITL'])
++                header = ['instance id', 'request id', 'model', 'input', 'output',
++                          'arrival', 'end_time', 'latency', 'queuing_delay', 'TTFT', 'TPOT', 'ITL']
++                if track_b_output:
++                    header.extend(['session_id', 'sub_request_index', 'npu_cache_hit_tokens',
++                                   'lower_cache_hit_tokens'])
++                writer.writerow(header)
+             
+             # Write each request's information
+             for req in self.done:
+-                writer.writerow([
++                row = [
+                     req.instance_id,
+                     req.id,
+                     req.model,
+@@ -944,7 +960,11 @@ class Scheduler:
+                     req.ttft,
+                     req.tpot,
+                     req.itl
+-                ])
++                ]
++                if track_b_output:
++                    row.extend([req.session_id, req.sub_request_index, req.npu_cache_hit,
++                                req.storage_cache_hit])
++                writer.writerow(row)
+ 
+ 
+ def main():

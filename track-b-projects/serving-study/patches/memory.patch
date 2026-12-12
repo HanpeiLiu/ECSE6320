@@ -1,0 +1,20 @@
+diff --git a/AnalyticalMemory.cc b/AnalyticalMemory.cc
+index 563f760..012464a 100644
+--- a/AnalyticalMemory.cc
++++ b/AnalyticalMemory.cc
+@@ -232,6 +232,7 @@ void AnalyticalMemory::call(EventType type, CallData* data) {
+       if (!pending_requests[device_id].empty()) {
+         PendingMemoryRequest pmr = pending_requests[device_id].front();
+         pending_requests[device_id].pop_front();
++        pmr.wlhd->memory_service_tick = Sys::boostedTick();
+ 
+         uint64_t runtime = get_mem_runtime(pmr.tensor_size);
+ 
+@@ -250,6 +251,7 @@ void AnalyticalMemory::call(EventType type, CallData* data) {
+       if (!pending_requests[device_id].empty()) {
+         PendingMemoryRequest pmr = pending_requests[device_id].front();
+         pending_requests[device_id].pop_front();
++        pmr.wlhd->memory_service_tick = Sys::boostedTick();
+ 
+         uint64_t runtime = get_mem_runtime(pmr.tensor_size);
+ 

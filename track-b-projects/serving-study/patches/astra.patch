@@ -1,0 +1,147 @@
+diff --git a/astra-sim/network_frontend/analytical/congestion_unaware/main.cc b/astra-sim/network_frontend/analytical/congestion_unaware/main.cc
+index 790b81e..85d804a 100644
+--- a/astra-sim/network_frontend/analytical/congestion_unaware/main.cc
++++ b/astra-sim/network_frontend/analytical/congestion_unaware/main.cc
+@@ -19,6 +19,7 @@ LICENSE file in the root directory of this source tree.
+ #include <cmath>
+ #include <filesystem>
+ #include <stdexcept>
++#include <unistd.h>
+ 
+ using namespace AstraSim;
+ using namespace Analytical;
+@@ -30,15 +31,10 @@ using namespace std;
+ using json = nlohmann::json;
+ 
+ 
+-static std::string save_json_to_tmp(const json& j, const std::string& name) {
+-  const char* dir = "tmp__mem";
+-  if (::mkdir(dir, 0755) == -1) {
+-    if (errno != EEXIST) {
+-      std::perror("mkdir tmp_mem");
+-      std::exit(1);
+-    }
+-  }
+-  std::string path = std::string(dir) + "/" + name + ".json";
++static std::string save_json_to_tmp(
++    const json& j, const std::string& name, const std::string& config) {
++  const auto filename = name + "." + std::to_string(::getpid()) + ".json";
++  const auto path = (std::filesystem::path(config).parent_path() / filename).string();
+   std::ofstream ofs(path);
+   if (!ofs) {
+     std::cerr << "Unable to write tmp file: " << path << "\n";
+@@ -181,7 +177,7 @@ int main(int argc, char* argv[]) {
+       if (mem_json.contains("local_mem") && mem_json["local_mem"].is_object()) {
+         json j = mem_json["local_mem"];
+         j["memory-location"] = "LOCAL_MEMORY";
+-        auto path = save_json_to_tmp(j, "local_mem");
++        auto path = save_json_to_tmp(j, "local_mem", memory_configuration);
+         memory_levels.push_back(std::make_unique<AnalyticalMemory>(path));
+         std::remove(path.c_str()); 
+       }
+@@ -190,7 +186,7 @@ int main(int argc, char* argv[]) {
+       if (mem_json.contains("remote_mem") && mem_json["remote_mem"].is_object()) {
+         json j = mem_json["remote_mem"];
+         j["memory-location"] = "REMOTE_MEMORY";
+-        auto path = save_json_to_tmp(j, "remote_mem");
++        auto path = save_json_to_tmp(j, "remote_mem", memory_configuration);
+         memory_levels.push_back(std::make_unique<AnalyticalMemory>(path));
+         std::remove(path.c_str()); 
+       }
+@@ -199,12 +195,11 @@ int main(int argc, char* argv[]) {
+       if (mem_json.contains("cxl_mem") && mem_json["cxl_mem"].is_object()) {
+         json j = mem_json["cxl_mem"];
+         j["memory-location"] = "CXL_MEMORY";
+-        auto path = save_json_to_tmp(j, "cxl_mem");
++        auto path = save_json_to_tmp(j, "cxl_mem", memory_configuration);
+         memory_levels.push_back(std::make_unique<AnalyticalMemory>(path));
+         std::remove(path.c_str()); 
+       }
+ 
+-      ::rmdir("tmp_mem");
+     }
+ 
+     auto memory_apis = std::vector<AstraMemoryAPI*>();
+diff --git a/astra-sim/system/WorkloadLayerHandlerData.hh b/astra-sim/system/WorkloadLayerHandlerData.hh
+index 152dc30..4975053 100644
+--- a/astra-sim/system/WorkloadLayerHandlerData.hh
++++ b/astra-sim/system/WorkloadLayerHandlerData.hh
+@@ -19,6 +19,8 @@ class WorkloadLayerHandlerData : public BasicEventHandlerData, public MetaData {
+     Workload* workload;
+     uint64_t node_id;
+     uint32_t device_id;
++    uint64_t memory_issue_tick = 0;
++    uint64_t memory_service_tick = 0;
+     bool pim_enabled;
+     uint32_t pim_channel_id;
+     uint64_t pim_runtime;
+diff --git a/astra-sim/workload/Workload.cc b/astra-sim/workload/Workload.cc
+index abdd3a5..f28e5fa 100644
+--- a/astra-sim/workload/Workload.cc
++++ b/astra-sim/workload/Workload.cc
+@@ -14,7 +14,9 @@ LICENSE file in the root directory of this source tree.
+ #include "astra-sim/system/AstraMemoryAPI.hh"
+ #include <json/json.hpp>
+ 
++#include <fstream>
+ #include <iostream>
++#include <stdexcept>
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
+@@ -27,6 +29,34 @@ using AstraSim::MemoryLocationType;
+ typedef ChakraProtoMsg::NodeType ChakraNodeType;
+ typedef ChakraProtoMsg::CollectiveCommType ChakraCollectiveCommType;
+ 
++namespace {
++void write_memory_event(
++    Chakra::ETFeederNode& node,
++    const WorkloadLayerHandlerData& request,
++    int iteration) {
++    static const char* path = std::getenv("TRACKB_MEMORY_EVENTS");
++    if (path == nullptr) {
++        return;
++    }
++    static std::ofstream trace(path);
++    if (!trace) {
++        throw std::runtime_error("Cannot write Track B memory events");
++    }
++    static bool header_written = false;
++    if (!header_written) {
++        trace << "rank\titeration\tnode\ttier\tdevice\top\tname\tbytes\t"
++                 "arrival_ns\tstart_ns\tcomplete_ns\n";
++        header_written = true;
++    }
++    trace << request.sys_id << '\t' << iteration << '\t' << node.id() << '\t'
++          << node.tensor_loc() << '\t' << request.device_id << '\t'
++          << (node.type() == ChakraNodeType::MEM_LOAD_NODE ? "read" : "write") << '\t'
++          << node.name() << '\t' << node.tensor_size() << '\t'
++          << request.memory_issue_tick << '\t' << request.memory_service_tick << '\t'
++          << Sys::boostedTick() << '\n';
++}
++}  // namespace
++
+ Workload::Workload(Sys* sys, string et_filename, string comm_group_filename) {
+     string workload_filename = et_filename + "." + to_string(sys->id) + ".et";
+     // Check if workload filename exists
+@@ -212,6 +242,8 @@ void Workload::issue_mem(shared_ptr<Chakra::ETFeederNode> node) {
+     wlhd->workload = this;
+     wlhd->node_id = node->id();
+     wlhd->device_id = node->tensor_device();
++    wlhd->memory_issue_tick = Sys::boostedTick();
++    wlhd->memory_service_tick = wlhd->memory_issue_tick;
+     if (node->type() == ChakraNodeType::PIM_COMP_NODE) { // pim implementation
+         wlhd->pim_enabled = true;
+         wlhd->pim_channel_id = node->tensor_channel();
+@@ -433,6 +465,11 @@ void Workload::call(EventType event, CallData* data) {
+             shared_ptr<Chakra::ETFeederNode> node =
+                 et_feeder->lookupNode(wlhd->node_id);
+ 
++            if (node->type() == ChakraNodeType::MEM_LOAD_NODE ||
++                node->type() == ChakraNodeType::MEM_STORE_NODE) {
++                write_memory_event(*node, *wlhd, iteration);
++            }
++
+             if (sys->trace_enabled) {
+                 LoggerFactory::get_logger("workload")
+                     ->debug("callback,sys->id={}, tick={}, node->id={}, "
