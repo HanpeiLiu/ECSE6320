@@ -2,9 +2,9 @@
 
 ECSE 4320/6320 Track B, Topic 1. This LLMServingSim 2.0 study tests how session startup timing and shared CXL bandwidth affect tail latency across 96 runs.
 
-[Report source](temp/report.tex) · [Proposal source](temp/proposal.tex) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
+[Report (PDF)](report.pdf) · [Proposal (PDF)](proposal.pdf) · [LaTeX sources](temp/) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
 
-## Compile in Overleaf
+## Edit and compile in Overleaf
 
 Upload the contents of [`temp/`](temp/) to a blank Overleaf project, keeping the `figures/` folder. Set the compiler to pdfLaTeX and choose `proposal.tex` or `report.tex` as the main document. The two proposal diagrams also have editable draw.io sources in `figures/`.
 
@@ -48,4 +48,4 @@ The generated figures are in `$work/results/figures/`. Reduce `--jobs` on hosts 
 - [Run metrics](results/summary.csv) · [Queue timeline](results/queue_timeline.csv) · [Figures](results/figures)
 - [Raw inputs and logs for all 96 runs](results/raw_data.zip)
 
-The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the Method and Verification sections of the [report](temp/report.tex) for metric definitions and validation checks.
+The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the Method and Verification sections of the [report](report.pdf) for metric definitions and validation checks.
