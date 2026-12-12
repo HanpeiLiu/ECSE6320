@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-study_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-deployment=${1:-"$study_dir/../../.llmservingsim"}
+study_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+deployment=${1:-"$study_dir/../.llmservingsim"}
 mkdir -p "$deployment"
 deployment=$(cd "$deployment" && pwd)
 upstream="$deployment/upstream"
@@ -33,7 +33,7 @@ if [[ $(git -C "$upstream" rev-parse HEAD) != "$source_revision" ]]; then
 fi
 git -C "$upstream" submodule update --init --recursive --depth 1 --jobs 8
 chakra="$astra/extern/graph_frontend/chakra"
-"$uv" pip install --python "$deployment/venv/bin/python" -r "$study_dir/requirements.txt" "$chakra"
+"$uv" pip install --python "$deployment/venv/bin/python" -r "$study_dir/scripts/requirements.txt" "$chakra"
 
 apply_local_patch() {
     local checkout=$1 patch=$2

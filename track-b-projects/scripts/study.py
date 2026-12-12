@@ -11,8 +11,8 @@ import subprocess
 import uuid
 
 
-STUDY = Path(__file__).resolve().parent
-DEFAULT_DEPLOYMENT = STUDY.parents[1] / ".llmservingsim"
+STUDY = Path(__file__).resolve().parent.parent
+DEFAULT_DEPLOYMENT = STUDY.parent / ".llmservingsim"
 NS_PER_MS = 1_000_000
 
 
@@ -187,7 +187,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--deployment", type=Path, default=DEFAULT_DEPLOYMENT)
-    parser.add_argument("--config", type=Path, default=STUDY / "config.json")
+    parser.add_argument("--config", type=Path, default=STUDY / "config" / "experiment.json")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed per simulation")
     parser.add_argument("--pilot", action="store_true")
