@@ -2,11 +2,7 @@
 
 ECSE 4320/6320 Track B, Topic 1. This LLMServingSim 2.0 study tests how session startup timing and shared CXL bandwidth affect tail latency across 96 runs.
 
-[Report (PDF)](report.pdf) · [Proposal (PDF)](proposal.pdf) · [LaTeX sources](temp/) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
-
-## Edit and compile in Overleaf
-
-Upload the contents of [`temp/`](temp/) to a blank Overleaf project, keeping the `figures/` folder. Set the compiler to pdfLaTeX and choose `proposal.tex` or `report.tex` as the main document. The two proposal diagrams also have editable draw.io sources in `figures/`.
+[Report (PDF)](report.pdf) · [Proposal (PDF)](proposal.pdf) · [Figures](results/figures) · [AI use disclosure](AI_USE.md)
 
 ## Verify the published data
 
