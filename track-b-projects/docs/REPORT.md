@@ -96,7 +96,7 @@ At 64 sessions and 64 GB/s, the 1, 30, 60, and 120 ms startup windows yield call
 
 ## Verification and limitations
 
-The [validator](../scripts/analyze.py) matches all 17,136 invocations to their input tokens, replica, and closed-loop release time. It matches all 85,058 explicit transfers and their bytes across issue and completion logs. It also checks CXL service times and nonoverlapping device service. HBM-resident runs produce zero CXL transfers, and single-session pairs give identical results. A clean installation reran all 96 cases and reproduced the metrics, timeline, and raw archives byte for byte. [Reproduction commands](../README.md)
+The [validator](../scripts/analyze.py) matches all 17,136 invocations to their input tokens, replica, and closed-loop release time. It matches all 85,058 explicit transfers and their bytes across issue and completion logs. It also checks CXL service times and nonoverlapping device service. HBM-resident runs produce zero CXL transfers, and single-session pairs give identical results. A clean installation reran all 96 cases and reproduced the metrics, timeline, and raw logs byte for byte. [Reproduction commands](../README.md)
 
 An early parallel run exposed a shared temporary memory configuration in the upstream backend. The patch isolates that configuration per process. Validated transfer service times confirm that each run uses its intended parameters.
 

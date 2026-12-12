@@ -13,9 +13,7 @@ This path extracts the supplied event logs, checks transfer conservation and tim
 ```bash
 study=track-b-projects
 work=$(mktemp -d)
-for archive in "$study"/results/raw_*.zip; do
-    python3 -m zipfile -e "$archive" "$work/raw"
-done
+python3 -m zipfile -e "$study/results/raw_data.zip" "$work/raw"
 python3 "$study/scripts/analyze.py" "$work/raw" "$work/check"
 cmp "$study/results/summary.csv" "$work/check/summary.csv"
 cmp "$study/results/queue_timeline.csv" "$work/check/queue_timeline.csv"
@@ -46,6 +44,6 @@ The generated figures are in `$work/results/figures/`. Reduce `--jobs` on hosts 
 
 - [Experiment settings](config/experiment.json) · [Scripts and dependencies](scripts) · [Simulator patches](patches)
 - [Run metrics](results/summary.csv) · [Queue timeline](results/queue_timeline.csv) · [Figures](results/figures)
-- Raw logs for [HBM](results/raw_hbm.zip), [CXL 32 GB/s](results/raw_cxl32.zip), [CXL 64 GB/s](results/raw_cxl64.zip), and [CXL 128 GB/s](results/raw_cxl128.zip)
+- [Raw inputs and logs for all 96 runs](results/raw_data.zip)
 
-The archives contain workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the report for [metric definitions](docs/REPORT.md#method) and [validation checks](docs/REPORT.md#verification-and-limitations).
+The archive contains workload and hardware inputs, per-call latency, matched memory issue and completion events, and per-batch logical HBM KV demand. See the report for [metric definitions](docs/REPORT.md#method) and [validation checks](docs/REPORT.md#verification-and-limitations).

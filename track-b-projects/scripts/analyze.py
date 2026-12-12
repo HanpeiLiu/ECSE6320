@@ -174,17 +174,15 @@ def write_rows(path, rows):
 
 
 def save_raw(source, output, cases):
-    for arch in sorted({case["architecture"] for case in cases}):
-        paths = [source / "config.json", source / "cases.json"]
-        selected = [case for case in cases if case["architecture"] == arch]
-        paths.append(source / "inputs" / f"{arch}.json")
-        paths += sorted({source / "inputs" / case["workload"] for case in selected})
-        paths += [source / "runs" / case["id"] / filename for case in selected
-                  for filename in ("requests.csv", "memory_issues.tsv", "memory.tsv", "kv.csv")]
-        with ZipFile(output / f"raw_{arch}.zip", "w") as archive:
-            for path in paths:
-                archive.writestr(ZipInfo(path.relative_to(source).as_posix()), path.read_bytes(),
-                                 ZIP_DEFLATED, compresslevel=6)
+    paths = {source / "config.json", source / "cases.json"}
+    paths.update(source / "inputs" / f'{case["architecture"]}.json' for case in cases)
+    paths.update(source / "inputs" / case["workload"] for case in cases)
+    paths.update(source / "runs" / case["id"] / filename for case in cases
+                 for filename in ("requests.csv", "memory_issues.tsv", "memory.tsv", "kv.csv"))
+    with ZipFile(output / "raw_data.zip", "w") as archive:
+        for path in sorted(paths):
+            archive.writestr(ZipInfo(path.relative_to(source).as_posix()), path.read_bytes(),
+                             ZIP_DEFLATED, compresslevel=6)
 
 
 def analyze(source, output):
